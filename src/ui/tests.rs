@@ -1,0 +1,840 @@
+use super::*;
+use cpui::{Context, Offscreen, Theme};
+use image::{Rgba, RgbaImage};
+
+#[test]
+fn new_theme_recolors_only_the_existing_line() {
+    let mut panel = Panel {
+        height: 48.,
+        ..Default::default()
+    };
+    let mut ctx = Context::new(Theme::dark());
+    let mut surface = Surface::new(48., 1.25).unwrap();
+    panel.apply(art(80));
+    panel.apply(Update::Progress(crate::media::Timeline::test(0.5)));
+    surface.render(&mut ctx, &mut panel, false);
+    let original = surface.snapshot().pixels.clone();
+    let Update::Art(mut cover) = art(80) else {
+        unreachable!()
+    };
+    cover.theme = Some(0xef4444);
+    panel.apply(Update::Art(cover));
+    surface.render(&mut ctx, &mut panel, false);
+    for (i, &pixel) in surface.snapshot().pixels.iter().enumerate() {
+        assert_eq!(
+            pixel,
+            if i / 300 < 3 && i % 300 < 150 {
+                0xffef4444
+            } else {
+                original[i]
+            }
+        );
+    }
+    panel.apply(Update::Progress(crate::media::Timeline::test(0.75)));
+    surface.progress(&panel);
+    assert_eq!(surface.snapshot().pixels[224], 0xffef4444);
+    panel.apply(Update::NoArt);
+    surface.render(&mut ctx, &mut panel, false);
+    assert_eq!(surface.snapshot().pixels[0], 0xff000000 | DEFAULT_PROGRESS);
+}
+
+#[test]
+fn progress_only_touches_changed_pixels_and_clears_on_seek_or_track_change() {
+    let mut panel = Panel {
+        height: 48.,
+        ..Default::default()
+    };
+    panel.apply(Update::Track(
+        "很长很长很长的歌曲名字".into(),
+        "歌手".into(),
+    ));
+    panel.playback.playing = true;
+    panel.apply(art(80));
+    let mut ctx = Context::new(Theme::dark());
+    let mut surface = Surface::new(48., 1.25).unwrap();
+    surface.render(&mut ctx, &mut panel, false);
+    let base = surface.snapshot().pixels.clone();
+    panel.apply(Update::Progress(crate::media::Timeline::test(0.5)));
+    assert_eq!(surface.progress(&panel), Some([0, 0, 150, 3]));
+    panel.apply(Update::Progress(crate::media::Timeline::test(0.501)));
+    assert_eq!(surface.progress(&panel), None);
+    panel.apply(Update::Progress(crate::media::Timeline::test(0.25)));
+    assert_eq!(surface.progress(&panel), Some([75, 0, 150, 3]));
+    for (i, &pixel) in surface.snapshot().pixels.iter().enumerate() {
+        assert_eq!(
+            pixel,
+            if i / 300 < 3 && i % 300 < 75 {
+                0xff56e4cb
+            } else {
+                base[i]
+            }
+        );
+    }
+    panel.progress_top = false;
+    surface.render(&mut ctx, &mut panel, false);
+    panel.scroll_tick(Instant::now());
+    surface.render(&mut ctx, &mut panel, true);
+    assert_eq!(surface.snapshot().pixels[59 * 300 + 74], 0xff56e4cb);
+    assert_eq!(
+        surface.snapshot().pixels[59 * 300 + 75],
+        base[59 * 300 + 75]
+    );
+    assert_eq!(surface.snapshot().pixels[0], base[0]);
+    panel.progress_top = true;
+    surface.render(&mut ctx, &mut panel, false);
+    panel.apply(Update::Track("下一首".into(), String::new()));
+    surface.render(&mut ctx, &mut panel, false);
+    assert_eq!(surface.snapshot().pixels[0], base[0]);
+    panel.apply(Update::Progress(crate::media::Timeline::test(0.75)));
+    panel.apply(Update::Session(None));
+    assert_eq!(panel.progress, 0.);
+    assert!(panel.progress_top);
+}
+
+#[test]
+fn integer_blend_matches_full_opacity_for_all_channel_values() {
+    let bg: Vec<_> = (0..65536u32)
+        .map(|v| 0xff000000 | ((v >> 8) * 0x010101))
+        .collect();
+    let mask: Vec<_> = (0..65536u32).map(|v| (v & 255) * 0x010101).collect();
+    let mut result = vec![0; bg.len()];
+    blend_text(&mut result, &bg, &mask);
+    for (i, pixel) in result.into_iter().enumerate() {
+        let c = bg[i] & 255;
+        let a = mask[i] & 255;
+        let expected = c + ((255 - c) * a * 255 + 32512) / 65025;
+        assert_eq!(pixel, 0xff000000 | (expected * 0x010101));
+    }
+}
+
+#[test]
+fn hover_changes_only_for_interactive_targets() {
+    let mut panel = Panel {
+        height: 48.,
+        ..Default::default()
+    };
+    panel.playback.enabled = [true, false, true];
+    assert_eq!(panel.hover_target(Some((7., 24.))), Some(3));
+    panel.locks.position = true;
+    for x in [7., 20., 70., 120., 185., 238.] {
+        assert_eq!(panel.hover_target(Some((x, 24.))), None);
+    }
+    assert_eq!(panel.hover_target(Some((153., 24.))), Some(0));
+    assert_eq!(panel.hover_target(Some((217., 24.))), Some(2));
+    assert_eq!(panel.hover_target(Some((217., 2.))), None);
+    panel.apply(Update::Volume {
+        percent: 50,
+        muted: false,
+    });
+    assert_eq!(panel.hover_target(Some((217., 24.))), None);
+}
+
+#[test]
+fn marquee_fades_only_the_glyphs() {
+    let mut panel = Panel {
+        height: 48.,
+        ..Default::default()
+    };
+    panel.apply(Update::Art(crate::cover::Cover {
+        theme: None,
+        foreground: RgbaImage::new(68, 68),
+        background: RgbaImage::from_fn(480, 96, |x, y| {
+            Rgba([x as u8, (2 * y) as u8, (x + y) as u8, 255])
+        }),
+    }));
+    let mut ctx = Context::new(Theme::dark());
+    let mut target = Surface::new(48., 1.25).unwrap();
+    panel.apply(Update::Track(" ".into(), "歌手".into()));
+    target.render(&mut ctx, &mut panel, false);
+    let clean = target.snapshot().pixels.clone();
+    // 两侧均为无笔画的空格，中间的字应当可见。
+    panel.apply(Update::Track("　　 歌　　　　　名".into(), "歌手".into()));
+    panel.marquee.pixels = 10;
+    target.render(&mut ctx, &mut panel, false);
+    assert!(panel.marquee.interval_ms.is_some());
+    let actual = &target.snapshot().pixels;
+    assert!(clean != *actual);
+    for y in 7..33 {
+        for x in (67..77).chain(163..173) {
+            let i = y * 300 + x;
+            assert_eq!(clean[i], actual[i], "background changed at {x},{y}");
+        }
+    }
+}
+
+#[test]
+fn scrolling_keeps_glyphs_rigid() {
+    for scale in [1.25_f32, 1., 1.5, 1.75, 2.] {
+        let mut panel = Panel {
+            height: 48.,
+            ..Default::default()
+        };
+        panel.apply(Update::Track(
+            "这是一首很长的歌 Live 2026".into(),
+            "歌手".into(),
+        ));
+        panel.playback.playing = true;
+        let mut ctx = Context::new(Theme::dark());
+        ctx.set_text_antialias(cpui::TextAntialias::Subpixel(cpui::SubpixelOrder::Rgb));
+        let mut target = Surface::new(48., scale).unwrap();
+        let stride = (WIDTH * scale) as usize;
+        let mut last = Vec::new();
+        let mut first = Vec::new();
+        let mut now = Instant::now();
+        for tick in 0..500 {
+            if tick > 0 {
+                now += Duration::from_millis([31, 30, 32, 47, 29][tick % 5]);
+                panel.scroll_tick(now);
+            }
+            target.render(&mut ctx, &mut panel, tick > 0);
+            let frame = &target.snapshot().pixels;
+            if tick == 0 {
+                first.clone_from(frame);
+            }
+            if tick > 0 && panel.marquee.pixels == 0 {
+                assert!(first == *frame, "loop seam at scale {scale}");
+                assert_eq!(panel.next_frame_ms(), Some((37.5 / scale).round() as u32));
+                panel.scroll_tick(now + Duration::from_millis(31));
+                target.render(&mut ctx, &mut panel, false);
+                assert_eq!(panel.marquee.pixels, 1);
+                break;
+            }
+            if tick > 0 {
+                assert_eq!(panel.marquee.pixels as usize, tick);
+                // 排除两端渐隐，平移对齐后逐行比较笔画像素。
+                for y in (7. * scale) as usize..(26. * scale) as usize {
+                    let a = y * stride + ((panel.text_left() + 9.) * scale) as usize;
+                    let b = y * stride + (128. * scale) as usize;
+                    assert!(
+                        last[a + 1..b + 1] == frame[a..b],
+                        "scale {scale}, tick {tick}, row {y}"
+                    );
+                }
+            }
+            last.clone_from(frame);
+        }
+        assert_eq!(panel.marquee.pixels, 1);
+    }
+}
+
+#[test]
+fn handle_brightens_only_on_hover_or_drag() {
+    let mut panel = Panel {
+        height: 48.,
+        ..Default::default()
+    };
+    let mut ctx = Context::new(Theme::dark());
+    let mut surface = Surface::new(48., 1.25).unwrap();
+    let mut sample = |x, moving| {
+        panel.moving = moving;
+        ctx.input.pointer = Some((x, 24.));
+        surface.render(&mut ctx, &mut panel, false);
+        surface.snapshot().pixels[30 * 300 + 8] & 255
+    };
+    let normal = sample(3., false);
+    let hover = sample(7., false);
+    assert!(hover > normal);
+    assert_eq!(sample(20., true), hover);
+    assert_eq!(sample(20., false), normal);
+    panel.locks.position = true;
+    ctx.input.pointer = Some((7., 24.));
+    surface.render(&mut ctx, &mut panel, false);
+    assert!((surface.snapshot().pixels[30 * 300 + 8] & 255) < normal);
+}
+
+#[test]
+fn locked_cover_has_equal_margins() {
+    for (height, scale) in [(40., 1.), (48., 1.25), (48., 1.5), (52., 2.)] {
+        let mut panel = Panel {
+            height,
+            ..Default::default()
+        };
+        let right = panel.text_left() + panel.text_width();
+        panel.locks.position = true;
+        assert_eq!(panel.text_left() + panel.text_width(), right);
+        panel.apply(Update::Art(crate::cover::Cover {
+            theme: None,
+            foreground: RgbaImage::from_pixel(68, 68, Rgba([255, 255, 255, 255])),
+            background: RgbaImage::from_pixel(480, 96, Rgba([0, 0, 0, 255])),
+        }));
+        let mut surface = Surface::new(height, scale).unwrap();
+        surface.render(&mut Context::new(Theme::dark()), &mut panel, false);
+        let frame = surface.snapshot();
+        let edge = |x: usize, y: usize| frame.pixels[y * frame.width as usize + x] & 255 > 128;
+        let h = frame.height as usize;
+        let left = (0..h).find(|&x| edge(x, h / 2)).unwrap();
+        let top = (0..h).find(|&y| edge(h / 2, y)).unwrap();
+        let bottom = (0..h).find(|&y| edge(h / 2, h - 1 - y)).unwrap();
+        assert!(
+            left.abs_diff(top) <= 1 && left.abs_diff(bottom) <= 1,
+            "{height} {scale}: {left} {top} {bottom}"
+        );
+    }
+}
+
+#[test]
+fn only_transparent_background_follows_the_system_theme() {
+    let render = |background, system_light| {
+        let mut panel = Panel {
+            height: 48.,
+            width: PanelWidth::clamped(240),
+            background,
+            system_light,
+            ..Default::default()
+        };
+        panel.apply(Update::Track("Lyrlet".into(), "歌手".into()));
+        let mut ctx = Context::new(if panel.light_theme() {
+            Theme::light()
+        } else {
+            Theme::dark()
+        });
+        let mut surface = Surface::new(48., 1.25).unwrap();
+        surface.render(&mut ctx, &mut panel, false);
+        assert_eq!(
+            surface.is_transparent(),
+            background != BackgroundStyle::Cover
+        );
+        surface.snapshot().pixels.clone()
+    };
+    let ink = |pixels: &[u32], alpha: u32| -> Vec<u32> {
+        pixels
+            .iter()
+            .filter(|&&p| p >> 24 != 0)
+            .map(|&p| (p >> alpha) & 255)
+            .collect()
+    };
+
+    // 封面渐变与背景模糊保持当前的浅色前景，不随系统主题变化。
+    let cover_dark = render(BackgroundStyle::Cover, false);
+    let cover_light = render(BackgroundStyle::Cover, true);
+    assert_eq!(cover_dark, cover_light);
+    assert!(cover_dark.iter().all(|p| p >> 24 == 255));
+
+    let blur_dark = render(BackgroundStyle::Blur, false);
+    let blur_light = render(BackgroundStyle::Blur, true);
+    assert_eq!(blur_dark, blur_light);
+    assert!(blur_dark.iter().any(|p| p >> 24 > 0 && p >> 24 < 255));
+    assert_eq!(ink(&blur_light, 0).into_iter().max(), Some(255));
+
+    // 透明背景在深色系统使用浅色字，在浅色系统使用深色字。
+    let transparent_dark = render(BackgroundStyle::Transparent, false);
+    let transparent_light = render(BackgroundStyle::Transparent, true);
+    assert_ne!(transparent_dark, transparent_light);
+    for pixels in [&transparent_dark, &transparent_light] {
+        assert!(
+            pixels.iter().any(|p| p >> 24 == 0),
+            "transparent area expected"
+        );
+        assert!(pixels.iter().any(|p| p >> 24 == 255), "glyphs expected");
+    }
+    assert_eq!(ink(&transparent_dark, 0).into_iter().max(), Some(255));
+    assert!(
+        ink(&transparent_light, 0)
+            .into_iter()
+            .max()
+            .is_some_and(|value| value <= 0x30)
+    );
+}
+
+#[test]
+fn transparent_scrolling_title_keeps_theme_ink_and_alpha() {
+    let render = |system_light| {
+        let mut panel = Panel {
+            height: 48.,
+            width: PanelWidth::clamped(190),
+            background: BackgroundStyle::Transparent,
+            system_light,
+            ..Default::default()
+        };
+        panel.apply(Update::Track(
+            "这是一首很长的歌曲名字用来触发滚动".into(),
+            "歌手".into(),
+        ));
+        panel.playback.playing = true;
+        let mut ctx = Context::new(if system_light {
+            Theme::light()
+        } else {
+            Theme::dark()
+        });
+        let mut surface = Surface::new(48., 1.25).unwrap();
+        surface.render(&mut ctx, &mut panel, false);
+        assert!(panel.marquee.mask.is_some());
+        surface.snapshot().pixels.clone()
+    };
+    let dark = render(false);
+    let light = render(true);
+    assert_ne!(dark, light);
+    for pixels in [&dark, &light] {
+        assert!(pixels.iter().any(|p| p >> 24 == 0));
+        for &pixel in pixels {
+            let alpha = pixel >> 24;
+            assert!((pixel >> 16) & 255 <= alpha);
+            assert!((pixel >> 8) & 255 <= alpha);
+            assert!(pixel & 255 <= alpha);
+        }
+    }
+    assert_eq!(dark.iter().map(|p| p & 255).max(), Some(255));
+    assert!(
+        light
+            .iter()
+            .map(|p| p & 255)
+            .max()
+            .is_some_and(|v| v <= 0x30)
+    );
+}
+
+#[test]
+fn transparent_volume_indicator_uses_theme_ink() {
+    for system_light in [false, true] {
+        let mut panel = Panel {
+            height: 48.,
+            width: PanelWidth::clamped(240),
+            background: BackgroundStyle::Transparent,
+            system_light,
+            ..Default::default()
+        };
+        panel.apply(Update::Volume {
+            percent: 48,
+            muted: false,
+        });
+        let mut ctx = Context::new(if system_light {
+            Theme::light()
+        } else {
+            Theme::dark()
+        });
+        let mut surface = Surface::new(48., 1.25).unwrap();
+        surface.render(&mut ctx, &mut panel, false);
+        let pixels = &surface.snapshot().pixels;
+        let host = (10 * 300 + 120) as usize;
+        assert!(pixels.iter().any(|p| p >> 24 > 0 && p >> 24 < 255));
+        if system_light {
+            // 浅色任务栏上的音量面板使用近白底和深色图标、文字。
+            assert!(pixels[host] >> 24 > 180);
+            assert!((pixels[host] & 255) > 180);
+            assert!(pixels.iter().any(|&p| {
+                let alpha = p >> 24;
+                alpha > 0 && (p >> 16) & 255 < 80 && (p >> 8) & 255 < 80 && (p & 255) < 80
+            }));
+        } else {
+            assert!(pixels.iter().any(|&p| p >> 24 == 255 && p & 255 == 255));
+        }
+    }
+}
+
+#[test]
+fn resizing_reflows_title_controls_and_progress_at_fractional_dpi() {
+    let mut panel = Panel {
+        height: 48.,
+        ..Default::default()
+    };
+    panel.apply(Update::Track(
+        "一首稍微有些长的歌曲".into(),
+        "测试歌手".into(),
+    ));
+    panel.playback.playing = true;
+    panel.playback.enabled = [true; 3];
+    panel.apply(art(110));
+    panel.progress = 0.5;
+    let mut ctx = Context::new(Theme::dark());
+    let mut surface = Surface::new(48., 1.25).unwrap();
+    for width in [190, 480, 247, 479, 240] {
+        panel.width = PanelWidth::clamped(width);
+        surface.render(&mut ctx, &mut panel, false);
+        let pixels = panel.width.pixels(1.25) as u32;
+        assert_eq!(surface.snapshot().width, pixels);
+        assert_eq!(surface.line_width, pixels.div_ceil(2));
+        assert_eq!(panel.scroll_bounds().is_some(), width < 479);
+        let frame = surface.snapshot();
+        assert_eq!(frame.pixels.len(), (pixels * frame.height) as usize);
+        for row in frame.pixels.chunks_exact(pixels as usize) {
+            assert_eq!(row[row.len() - 1] & 0xffffff, 0x6e6e6e, "width={width}");
+        }
+        ctx.input.pointer = Some((width as f32 - 23., 24.));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        surface.render(&mut ctx, &mut panel, false);
+        ctx.input.down = false;
+        ctx.input.released = true;
+        surface.render(&mut ctx, &mut panel, false);
+        assert_eq!(panel.clicked.take(), Some(Action::Next));
+    }
+}
+
+#[test]
+fn slider_tracks_pointer_until_release_even_when_layout_locked() {
+    let mut panel = Panel {
+        height: 48.,
+        locks: DragLocks {
+            position: true,
+            width: true,
+        },
+        ..Default::default()
+    };
+    panel.apply(Update::Session(Some(1)));
+    assert!(panel.locks.position);
+    assert!(!panel.slider_hit(117., 24.));
+    panel.apply(Update::Volume {
+        percent: 70,
+        muted: false,
+    });
+    assert!(!panel.slider_hit(117., 5.));
+    assert!(panel.slider_hit(117., 24.));
+    assert_eq!(panel.slide(117., true), Some(50));
+    assert_eq!(panel.slide(117.2, true), None);
+    panel.advance(Instant::now() + Duration::from_secs(3));
+    assert!(panel.sliding());
+    assert_eq!(panel.next_frame_ms(), None);
+    assert_eq!(panel.slide(-1., true), Some(0));
+    assert_eq!(panel.slide(270., false), Some(100));
+    assert!(!panel.sliding());
+    assert!(panel.next_frame_ms().is_some());
+    assert!(panel.dismiss_volume());
+    assert!(!panel.showing_volume());
+}
+
+#[test]
+fn volume_temporarily_replaces_song() {
+    let mut panel = Panel {
+        height: 48.,
+        width: PanelWidth::clamped(247),
+        ..Default::default()
+    };
+    panel.apply(Update::Session(Some(1)));
+    assert_eq!(panel.width, PanelWidth::clamped(247));
+    panel.apply(Update::Track(
+        "很长很长的歌曲名称需要滚动显示".into(),
+        "歌手".into(),
+    ));
+    panel.playback.playing = true;
+    panel.apply(art(100));
+    let mut ctx = Context::new(Theme::dark());
+    let mut target = Surface::new(48., 1.25).unwrap();
+    target.render(&mut ctx, &mut panel, false);
+    let original = target.snapshot().pixels.clone();
+    assert!(panel.scroll_bounds().is_some());
+    panel.apply(Update::Volume {
+        percent: 48,
+        muted: false,
+    });
+    target.render(&mut ctx, &mut panel, false);
+    assert!(target.snapshot().pixels != original);
+    assert!(panel.scroll_bounds().is_none());
+    assert!(panel.next_frame_ms().unwrap() > 100);
+    panel.scroll_tick(Instant::now());
+    assert_eq!(panel.marquee.pixels, 0);
+    panel.advance(Instant::now() + Duration::from_secs(2));
+    target.render(&mut ctx, &mut panel, false);
+    assert!(panel.scroll_bounds().is_some());
+    assert!(target.snapshot().pixels == original);
+    panel.apply(Update::Volume {
+        percent: 0,
+        muted: true,
+    });
+    panel.apply(Update::Session(None));
+    assert!(panel.volume.is_none());
+}
+
+#[test]
+fn long_title_scrolls_inside_its_row_and_pauses() {
+    let mut panel = Panel {
+        height: 48.,
+        ..Default::default()
+    };
+    panel.playback.playing = true;
+    panel.playback.enabled = [true; 3];
+    panel.apply(art(100));
+    let mut ctx = Context::new(Theme::dark());
+    let mut target = Surface::new(48., 1.25).unwrap();
+    let start = Instant::now();
+    let mut draw = |panel: &mut Panel, ms| {
+        panel.advance(start + Duration::from_millis(ms));
+        target.render(&mut ctx, panel, false);
+        target.snapshot().pixels.clone()
+    };
+    panel.apply(Update::Track(
+        "短标题".into(),
+        "歌手名称很长也不会滚动".into(),
+    ));
+    draw(&mut panel, 0);
+    assert_eq!(panel.next_frame_ms(), None);
+    panel.apply(Update::Track(
+        "如果这首歌的名字很长很长 (Live 2026)".into(),
+        "歌手名称很长也不会滚动".into(),
+    ));
+    let first = draw(&mut panel, 100);
+    assert_eq!(panel.next_frame_ms(), Some(30));
+    panel.scroll_tick(start + Duration::from_millis(130));
+    // 普通重绘不应额外移动文字。
+    let before = draw(&mut panel, 3090);
+    let moving = draw(&mut panel, 3100);
+    assert!(before == moving);
+    assert!(panel.scroll_bounds().is_some());
+    assert_eq!(panel.next_frame_ms(), Some(30));
+    assert!(first != moving);
+    for (i, (a, b)) in first.iter().zip(&moving).enumerate() {
+        if a != b {
+            assert!(
+                (67..172).contains(&(i % 300)) && i / 300 < 33,
+                "unexpected change at {},{}",
+                i % 300,
+                i / 300
+            );
+        }
+    }
+    panel.playback.playing = false;
+    draw(&mut panel, 3200);
+    assert_eq!(panel.next_frame_ms(), None);
+    panel.scroll_tick(start + Duration::from_millis(3300));
+    assert_eq!(panel.marquee.pixels, 1);
+    panel.playback.playing = true;
+    assert_eq!(moving, draw(&mut panel, 10000));
+    panel.apply(art(150));
+    assert!(panel.scroll_bounds().is_none());
+    assert_eq!(panel.next_frame_ms(), Some(16));
+    draw(&mut panel, 11000);
+    assert_eq!(panel.next_frame_ms(), Some(30));
+    panel.apply(Update::Track("新曲".into(), String::new()));
+    draw(&mut panel, 12000);
+    assert_eq!(panel.next_frame_ms(), None);
+}
+
+#[test]
+fn marquee_returns_to_start_after_title_and_gap() {
+    let mut marquee = Marquee {
+        pixels: 150,
+        ..Default::default()
+    };
+    marquee.layout(120., 90., 1.25);
+    assert_eq!(marquee.pixels, 150);
+    marquee.pixels += 30;
+    marquee.layout(120., 90., 1.25);
+    assert_eq!(marquee.pixels, 0);
+    assert_eq!(marquee.interval_ms, Some(30));
+}
+
+fn art(value: u8) -> Update {
+    let color = Rgba([value, value, value, 255]);
+    Update::Art(crate::cover::Cover {
+        theme: None,
+        foreground: RgbaImage::from_pixel(68, 68, color),
+        background: RgbaImage::from_pixel(480, 96, color),
+    })
+}
+
+#[test]
+fn background_waits_for_art_and_crossfades_without_a_dark_frame() {
+    let mut panel = Panel {
+        height: 48.,
+        ..Default::default()
+    };
+    let mut ctx = Context::new(Theme::dark());
+    let mut target = Offscreen::new(WIDTH, 48., 1.25).unwrap().with_threads(1);
+    let mut draw = |panel: &mut Panel| {
+        ctx.frame(&mut target, panel);
+        (target.snapshot().pixels[0] & 255) as u8
+    };
+    panel.apply(art(80));
+    panel.apply(Update::Track("下一首".into(), String::new()));
+    assert_eq!(draw(&mut panel), 80);
+    panel.apply(art(200));
+    let start = panel.fade.as_ref().unwrap().start;
+    let mut last = draw(&mut panel);
+    assert_eq!(last, 80);
+    let begin = Instant::now();
+    for i in 1..=18 {
+        assert_eq!(panel.advance(start + FADE * i / 18), i < 18);
+        let value = draw(&mut panel);
+        assert!(
+            value >= last && value <= 200,
+            "frame {i}: {last} -> {value}"
+        );
+        if i == 9 {
+            assert!((125..=165).contains(&value), "midpoint {value}");
+        }
+        last = value;
+    }
+    println!("18 offscreen frames: {:?}", begin.elapsed());
+    assert_eq!(last, 200);
+    panel.apply(art(200));
+    assert!(panel.fade.is_none());
+    panel.apply(art(80));
+    panel.advance(panel.fade.as_ref().unwrap().start + FADE / 2);
+    let mid = draw(&mut panel);
+    panel.apply(art(230));
+    assert!(draw(&mut panel).abs_diff(mid) <= 2);
+    panel.apply(Update::NoArt);
+    panel.advance(Instant::now() + FADE);
+    assert_eq!(draw(&mut panel), 0x38);
+}
+
+#[test]
+fn pause_bars_have_equal_pixel_width() {
+    let mut panel = Panel {
+        height: 48.,
+        ..Default::default()
+    };
+    panel.playback.playing = true;
+    panel.playback.enabled = [true; 3];
+    for scale in [1., 1.25, 1.5, 1.75, 2.] {
+        let mut target = Offscreen::new(WIDTH, 48., scale).unwrap();
+        Context::new(Theme::dark()).frame(&mut target, &mut panel);
+        let frame = target.snapshot();
+        let mid = (frame.height / 2 * frame.width) as usize;
+        let row = &frame.pixels[mid + (169. * scale) as usize..mid + (201. * scale) as usize];
+        let bars: Vec<_> = row
+            .split(|pixel| pixel & 0xffffff != 0xffffff)
+            .filter(|run| !run.is_empty())
+            .map(<[_]>::len)
+            .collect();
+        assert_eq!(bars.len(), 2, "scale {scale}");
+        assert_eq!(bars[0], bars[1], "scale {scale}");
+    }
+}
+
+#[test]
+fn panel_layout_and_controls() {
+    let mut panel = Panel {
+        height: 48.,
+        ..Default::default()
+    };
+    panel.apply(Update::Session(Some(1)));
+    panel.apply(Update::Track("沙漠蝴蝶".into(), "正在进行石头".into()));
+    panel.apply(Update::Art(crate::cover::Cover {
+        theme: None,
+        foreground: RgbaImage::from_pixel(68, 68, Rgba([227, 210, 181, 255])),
+        background: RgbaImage::from_pixel(480, 96, Rgba([119, 107, 95, 255])),
+    }));
+    panel.playback.enabled = [true; 3];
+    let mut ctx = Context::new(Theme::dark());
+    let mut target = Offscreen::new(WIDTH, 48., 1.25).unwrap();
+    ctx.frame(&mut target, &mut panel);
+    let frame = target.snapshot();
+    assert_eq!((frame.width, frame.height), (300, 60));
+    assert_eq!(frame.pixels[0] & 0xffffff, 0x776b5f);
+    assert_eq!(frame.pixels[30 * 300 + 30] & 0xffffff, 0xe3d2b5);
+    ctx.input.pointer = Some((185., 24.));
+    ctx.frame(&mut target, &mut panel);
+    assert_ne!(
+        target.snapshot().pixels[30 * 300 + 216] & 0xffffff,
+        0x776b5f
+    );
+    for (x, action) in [
+        (153., Some(Action::Previous)),
+        (185., Some(Action::Toggle)),
+        (217., Some(Action::Next)),
+        (90., None),
+        (185., None),
+    ] {
+        if action.is_none() {
+            panel.playback.enabled = [false; 3];
+        }
+        ctx.input.pointer = Some((x, 24.));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut target, &mut panel);
+        ctx.input.released = true;
+        ctx.input.down = false;
+        ctx.frame(&mut target, &mut panel);
+        assert_eq!(panel.clicked.take(), action);
+    }
+    panel.apply(Update::Track("下一首".into(), String::new()));
+    assert!(panel.art.is_some());
+    panel.apply(Update::Session(None));
+    assert!(panel.art.is_none());
+    assert!(panel.title.is_empty());
+}
+#[test]
+#[ignore = "Release 离屏滚动耗时对比"]
+fn scroll_cost() {
+    let mut panel = Panel {
+        height: 48.,
+        ..Default::default()
+    };
+    panel.apply(art(110));
+    panel.playback.playing = true;
+    let mut ctx = Context::new(Theme::dark());
+    ctx.set_text_antialias(cpui::TextAntialias::Subpixel(cpui::SubpixelOrder::Rgb));
+    let mut target = Surface::new(48., 1.25).unwrap();
+    for title in [
+        "短歌",
+        "如果这首歌的名字很长很长 (Live 2026)",
+        &"超长歌曲名称".repeat(16),
+    ] {
+        panel.apply(Update::Track(title.into(), "歌手".into()));
+        target.render(&mut ctx, &mut panel, false);
+        let start = Instant::now();
+        for _ in 0..2000 {
+            panel.scroll_tick(Instant::now());
+            target.render(&mut ctx, &mut panel, true);
+            std::hint::black_box(target.snapshot());
+        }
+        println!(
+            "{} chars, {:?}/frame",
+            title.chars().count(),
+            start.elapsed() / 2000
+        );
+    }
+}
+
+#[test]
+#[ignore = "Release 离屏拖动耗时对比"]
+fn resize_cost() {
+    let mut panel = Panel {
+        height: 48.,
+        ..Default::default()
+    };
+    panel.apply(art(110));
+    panel.apply(Update::Track(
+        "如果这首歌的名字很长很长 (Live 2026)".into(),
+        "歌手".into(),
+    ));
+    panel.playback.playing = true;
+    let mut ctx = Context::new(Theme::dark());
+    for reuse in [false, true] {
+        let mut surface = Surface::new(48., 1.25).unwrap();
+        let start = Instant::now();
+        for i in 0..160 {
+            panel.width = PanelWidth::clamped(200 + i);
+            if !reuse {
+                surface = Surface::new(48., 1.25).unwrap();
+            }
+            surface.render(&mut ctx, &mut panel, false);
+            std::hint::black_box(surface.snapshot());
+        }
+        println!("reuse={reuse}: {:?}/frame", start.elapsed() / 160);
+    }
+}
+#[test]
+#[ignore = "Release 封面处理与渐变耗时"]
+fn cover_cost() {
+    let mut panel = Panel {
+        height: 48.,
+        ..Default::default()
+    };
+    let mut ctx = Context::new(Theme::dark());
+    let mut surface = Surface::new(48., 1.25).unwrap();
+    panel.apply(art(80));
+    let start = Instant::now();
+    for i in 0..25 {
+        panel.apply(art(100 + i));
+        let now = Instant::now();
+        for j in 1..=18 {
+            panel.advance(now + Duration::from_millis(16 * j));
+            surface.render(&mut ctx, &mut panel, false);
+            std::hint::black_box(surface.snapshot());
+        }
+    }
+    println!("fade {:?}/frame", start.elapsed() / 450);
+    let mut image = std::io::Cursor::new(Vec::new());
+    let generated = image::RgbImage::from_fn(800, 800, |x, y| {
+        image::Rgb([x as u8, y as u8, (x + y) as u8])
+    });
+    generated
+        .write_to(&mut image, image::ImageFormat::Jpeg)
+        .unwrap();
+    let start = Instant::now();
+    for _ in 0..15 {
+        std::hint::black_box(crate::cover::decode(image.get_ref()).unwrap());
+    }
+    println!("800px jpeg {:?}/cover", start.elapsed() / 15);
+}

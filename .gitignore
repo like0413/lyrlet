@@ -1,0 +1,12 @@
+/target/
+/lyrics/
+/qrc-output/
+*.qrc.json
+.env
+.env.local
+*.pfx
+*.p12
+*.pdb
+*.log
+Thumbs.db
+.DS_Store

@@ -1,0 +1,73 @@
+name: Windows Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate version and prepare release notes
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_EVENT_NAME -eq 'push') { $env:GITHUB_REF_NAME }
+          ./scripts/release-notes.ps1 -Tag $tag
+
+      - uses: actions/cache@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: target/tools
+          key: cargo-packager-x64-${{ hashFiles('scripts/package-windows.ps1', 'scripts/package-windows.cmd') }}
+
+      - name: Test and package Windows x64
+        shell: pwsh
+        run: |
+          cargo test --release --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/package-windows.cmd
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exe = "target/installers/lyrlet_$($env:VERSION)_x64-setup.exe"
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+          Add-Content target/release-notes.md "`n**SHA-256**`n`n    $hash"
+          Get-Content target/release-notes.md >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64
+          path: |
+            target/installers/lyrlet_${{ env.VERSION }}_x64-setup.exe
+            target/release-notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+      - name: Publish installer and release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" installers/*-setup.exe \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Lyrlet $GITHUB_REF_NAME" --notes-file release-notes.md

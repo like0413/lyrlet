@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+
+echo "Running Rust checks before push..."
+cargo check --locked --all-targets
