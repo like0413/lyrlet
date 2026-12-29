@@ -96,10 +96,13 @@ pub enum Event {
 
 // 在订阅、读取曲目和发送控制命令之前统一选择支持的播放器。
 enum Player {
-    CloudMusic {
+    Soda {
         toggle: window::Toggle,
     },
-    QqMusic {
+    Cloud {
+        toggle: window::Toggle,
+    },
+    Qq {
         toggle: window::Toggle,
         lyrics: Arc<qq_lyrics::LyricsIndex>,
     },
@@ -107,13 +110,18 @@ enum Player {
 
 impl Player {
     fn from_source(source: &str, lyrics: &Arc<qq_lyrics::LyricsIndex>) -> Option<Self> {
+        if source == "汽水音乐" || source.eq_ignore_ascii_case("SodaMusic.exe") {
+            return Some(Self::Soda {
+                toggle: window::Toggle::default(),
+            });
+        }
         if source.eq_ignore_ascii_case("cloudmusic.exe") {
-            return Some(Self::CloudMusic {
+            return Some(Self::Cloud {
                 toggle: window::Toggle::default(),
             });
         }
         if window::matches_qq(source) {
-            return Some(Self::QqMusic {
+            return Some(Self::Qq {
                 toggle: window::Toggle::default(),
                 lyrics: Arc::clone(lyrics),
             });
@@ -241,7 +249,8 @@ impl Watch {
                     Ok(())
                 }))?,
         );
-        {
+        // 汽水音乐 4.0 只在部分状态变化时更新位置，播放中读到的是旧快照。
+        if !matches!(watch.player, Player::Soda { .. }) {
             let tx = sender.clone();
             // 时间轴是可选能力，注册失败不影响原有的歌曲信息和控制。
             watch.timeline = watch
@@ -370,8 +379,9 @@ fn listen(
         let session = &watch.session;
         match event {
             Event::ToggleWindow(n) if n == id => match &mut watch.player {
-                Player::QqMusic { toggle, .. } => toggle.toggle(window::Kind::Qq),
-                Player::CloudMusic { toggle } => toggle.toggle(window::Kind::Cloud),
+                Player::Qq { toggle, .. } => toggle.toggle(window::Kind::Qq),
+                Player::Soda { toggle } => toggle.toggle(window::Kind::Soda),
+                Player::Cloud { toggle } => toggle.toggle(window::Kind::Cloud),
             },
             Event::Volume(n, input) if n == id => {
                 if let Some(update) = watch.volume.adjust(
@@ -548,7 +558,7 @@ impl TrackReader {
     }
 
     fn load_lyrics(&mut self, watch: &Watch, publish: &impl Fn(Update)) -> bool {
-        let Player::QqMusic { lyrics, .. } = &watch.player else {
+        let Player::Qq { lyrics, .. } = &watch.player else {
             return false;
         };
         let Some(key) = &self.key else {
@@ -592,7 +602,7 @@ impl TrackReader {
 
     fn retry_lyrics(&mut self, watch: &Watch, enabled: bool, publish: &impl Fn(Update)) -> bool {
         if !enabled
-            || matches!(watch.player, Player::CloudMusic { .. })
+            || !matches!(watch.player, Player::Qq { .. })
             || self.key.is_none()
             || !self.lyrics_due(self.progress.duration_ms(), Instant::now())
         {
@@ -759,8 +769,14 @@ fn only_supported_players_are_eligible() {
     let index = Arc::new(qq_lyrics::LyricsIndex::default());
     assert!(matches!(
         Player::from_source("CloudMusic.exe", &index),
-        Some(Player::CloudMusic { .. })
+        Some(Player::Cloud { .. })
     ));
+    for source in ["汽水音乐", "SodaMusic.exe", "sodamusic.EXE"] {
+        assert!(matches!(
+            Player::from_source(source, &index),
+            Some(Player::Soda { .. })
+        ));
+    }
     for sources in [
         ["MSEdge", "Tencent.QQMusic"],
         ["Tencent.QQMusic", "Spotify.exe"],
@@ -769,14 +785,20 @@ fn only_supported_players_are_eligible() {
             sources
                 .into_iter()
                 .find_map(|source| Player::from_source(source, &index)),
-            Some(Player::QqMusic { .. })
+            Some(Player::Qq { .. })
         ));
     }
     assert!(
-        ["MSEdge", "fake.cloudmusic.exe", "QQMusicHelper.exe"]
-            .into_iter()
-            .find_map(|source| Player::from_source(source, &index))
-            .is_none()
+        [
+            "MSEdge",
+            "fake.cloudmusic.exe",
+            "QQMusicHelper.exe",
+            "汽水音乐助手",
+            "fake.SodaMusic.exe"
+        ]
+        .into_iter()
+        .find_map(|source| Player::from_source(source, &index))
+        .is_none()
     );
 }
 
@@ -801,10 +823,11 @@ fn desktop_sources() -> Result<()> {
                 let chosen = &selected.as_ref().unwrap().0;
                 assert!(!playback(&s)?.playing || playback(chosen)?.playing);
             }
-            if s.SourceAppUserModelId()? == "cloudmusic.exe" {
+            let source = s.SourceAppUserModelId()?;
+            if source == "cloudmusic.exe" || source == "汽水音乐" {
                 let p = s.TryGetMediaPropertiesAsync()?.join()?;
                 println!(
-                    "timeline {:?}, controls {:?}, art {}",
+                    "{source} timeline {:?}, controls {:?}, art {}",
                     s.GetTimelineProperties()?.EndTime()?.Duration,
                     playback(&s)?.enabled,
                     cover::decode(&read_bytes(p.Thumbnail()?)?).is_some()

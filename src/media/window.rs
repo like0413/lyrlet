@@ -31,6 +31,7 @@ pub(super) struct Toggle {
 pub(super) enum Kind {
     Qq,
     Cloud,
+    Soda,
 }
 
 impl Toggle {
@@ -98,6 +99,7 @@ fn action(
 
 fn main_window(kind: Kind) -> Option<Player> {
     let (class, matches): (PCWSTR, fn(u32) -> bool) = match kind {
+        Kind::Soda => (w!("Chrome_WidgetWin_1"), is_soda_process),
         Kind::Cloud => (w!("OrpheusBrowserHost"), is_cloud_process),
         Kind::Qq => (w!("TXGuiFoundation"), is_qq_process),
     };
@@ -146,6 +148,10 @@ pub(super) fn is_cloud_process(pid: u32) -> bool {
     process_is(pid, "cloudmusic.exe")
 }
 
+pub(super) fn is_soda_process(pid: u32) -> bool {
+    process_is(pid, "SodaMusic.exe")
+}
+
 fn process_is(pid: u32, exe: &str) -> bool {
     // SAFETY: 仅申请查询映像路径所需权限，调用结束即关闭句柄。
     unsafe {
@@ -176,6 +182,13 @@ mod tests {
     #[ignore = "需要网易云音乐主窗口"]
     fn desktop_cloud_window() {
         assert!(main_window(Kind::Cloud).is_some());
+    }
+
+    #[test]
+    #[ignore = "需要汽水音乐主窗口"]
+    fn desktop_soda_window() {
+        let player = main_window(Kind::Soda).expect("汽水音乐主窗口");
+        assert!(is_soda_process(player.pid));
     }
 
     #[test]

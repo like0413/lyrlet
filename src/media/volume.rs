@@ -40,8 +40,9 @@ impl Mixer {
             return None;
         }
         let matches: fn(u32) -> bool = match player {
-            Player::QqMusic { .. } => window::is_qq_process,
-            Player::CloudMusic { .. } => window::is_cloud_process,
+            Player::Qq { .. } => window::is_qq_process,
+            Player::Soda { .. } => window::is_soda_process,
+            Player::Cloud { .. } => window::is_cloud_process,
         };
         // 连续操作复用同一会话，暂停时允许复用非活动会话。播放状态变化会重置缓存。
         let session = match self.cached.take() {
@@ -137,31 +138,27 @@ mod tests {
             RoInitialize(RO_INIT_MULTITHREADED)?;
         }
         let result = (|| {
-            if let Some(s) = find_session(window::is_cloud_process)? {
-                let v: ISimpleAudioVolume = s.cast()?;
-                unsafe {
-                    assert!(window::is_cloud_process(s.GetProcessId()?));
-                    println!(
-                        "Cloud Music volume={}, active={}",
-                        v.GetMasterVolume()?,
-                        s.GetState()? == AudioSessionStateActive
-                    );
+            let players = [
+                ("汽水音乐", window::is_soda_process as fn(u32) -> bool),
+                ("网易云音乐", window::is_cloud_process),
+                ("QQ 音乐", window::is_qq_process),
+            ];
+            for (name, matches) in players {
+                let start = Instant::now();
+                if let Some(session) = find_session(matches)? {
+                    let volume: ISimpleAudioVolume = session.cast()?;
+                    unsafe {
+                        assert!(matches(session.GetProcessId()?));
+                        println!(
+                            "{name} volume={}, active={}, elapsed={:?}",
+                            volume.GetMasterVolume()?,
+                            session.GetState()? == AudioSessionStateActive,
+                            start.elapsed()
+                        );
+                    }
+                } else {
+                    println!("No {name} audio session");
                 }
-            }
-            let start = std::time::Instant::now();
-            if let Some(session) = find_session(window::is_qq_process)? {
-                let volume: ISimpleAudioVolume = session.cast()?;
-                unsafe {
-                    assert!(window::is_qq_process(session.GetProcessId()?));
-                    println!(
-                        "QQ Music volume={}, active={}, elapsed={:?}",
-                        volume.GetMasterVolume()?,
-                        session.GetState()? == AudioSessionStateActive,
-                        start.elapsed()
-                    );
-                }
-            } else {
-                println!("No QQ Music audio session");
             }
             Ok(())
         })();
