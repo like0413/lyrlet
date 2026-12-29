@@ -1,4 +1,4 @@
-use super::{Player, Update, VolumeInput, qq};
+use super::{Player, Update, VolumeInput, window};
 use std::time::{Duration, Instant};
 use windows::{
     Win32::{
@@ -39,8 +39,9 @@ impl Mixer {
         if steps == 0 && matches!(input, VolumeInput::Wheel(_)) {
             return None;
         }
-        let matches = match player {
-            Player::QqMusic { .. } => qq::is_qq_process,
+        let matches: fn(u32) -> bool = match player {
+            Player::QqMusic { .. } => window::is_qq_process,
+            Player::CloudMusic { .. } => window::is_cloud_process,
         };
         // 连续操作复用同一会话，暂停时允许复用非活动会话。播放状态变化会重置缓存。
         let session = match self.cached.take() {
@@ -136,11 +137,22 @@ mod tests {
             RoInitialize(RO_INIT_MULTITHREADED)?;
         }
         let result = (|| {
+            if let Some(s) = find_session(window::is_cloud_process)? {
+                let v: ISimpleAudioVolume = s.cast()?;
+                unsafe {
+                    assert!(window::is_cloud_process(s.GetProcessId()?));
+                    println!(
+                        "Cloud Music volume={}, active={}",
+                        v.GetMasterVolume()?,
+                        s.GetState()? == AudioSessionStateActive
+                    );
+                }
+            }
             let start = std::time::Instant::now();
-            if let Some(session) = find_session(qq::is_qq_process)? {
+            if let Some(session) = find_session(window::is_qq_process)? {
                 let volume: ISimpleAudioVolume = session.cast()?;
                 unsafe {
-                    assert!(qq::is_qq_process(session.GetProcessId()?));
+                    assert!(window::is_qq_process(session.GetProcessId()?));
                     println!(
                         "QQ Music volume={}, active={}, elapsed={:?}",
                         volume.GetMasterVolume()?,

@@ -7,10 +7,10 @@ use windows::{
         },
         UI::WindowsAndMessaging::*,
     },
-    core::{PWSTR, w},
+    core::{PCWSTR, PWSTR, w},
 };
 
-pub(super) fn matches(source: &str) -> bool {
+pub(super) fn matches_qq(source: &str) -> bool {
     ["Tencent.QQMusic", "QQMusic.exe", "QQMusic"]
         .iter()
         .any(|id| source.eq_ignore_ascii_case(id))
@@ -28,9 +28,14 @@ pub(super) struct Toggle {
     restore: Option<(Player, SHOW_WINDOW_CMD)>,
 }
 
+pub(super) enum Kind {
+    Qq,
+    Cloud,
+}
+
 impl Toggle {
-    pub fn toggle(&mut self) {
-        let Some(player) = main_window() else {
+    pub fn toggle(&mut self, kind: Kind) {
+        let Some(player) = main_window(kind) else {
             self.restore = None;
             return;
         };
@@ -91,14 +96,18 @@ fn action(
     }
 }
 
-fn main_window() -> Option<Player> {
+fn main_window(kind: Kind) -> Option<Player> {
+    let (class, matches): (PCWSTR, fn(u32) -> bool) = match kind {
+        Kind::Cloud => (w!("OrpheusBrowserHost"), is_cloud_process),
+        Kind::Qq => (w!("TXGuiFoundation"), is_qq_process),
+    };
     let mut after = None;
     let mut best = None;
     let mut largest = 0;
-    // SAFETY: 只查询 QQ 音乐使用的顶层窗口。辅助窗口也使用同一窗口类，
+    // SAFETY: 只查询目标播放器使用的顶层窗口。辅助窗口也使用同一窗口类，
     // 先排除工具窗、从属窗和无标题窗，再按还原尺寸挑选主窗口。
     unsafe {
-        while let Ok(hwnd) = FindWindowExW(None, after, w!("TXGuiFoundation"), None) {
+        while let Ok(hwnd) = FindWindowExW(None, after, class, None) {
             after = Some(hwnd);
             if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0
                 || GetWindow(hwnd, GW_OWNER).is_ok()
@@ -120,7 +129,7 @@ fn main_window() -> Option<Player> {
             }
             let mut pid = 0;
             GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            if is_qq_process(pid) {
+            if matches(pid) {
                 largest = area;
                 best = Some(Player { hwnd, pid });
             }
@@ -130,6 +139,14 @@ fn main_window() -> Option<Player> {
 }
 
 pub(super) fn is_qq_process(pid: u32) -> bool {
+    process_is(pid, "QQMusic.exe")
+}
+
+pub(super) fn is_cloud_process(pid: u32) -> bool {
+    process_is(pid, "cloudmusic.exe")
+}
+
+fn process_is(pid: u32, exe: &str) -> bool {
     // SAFETY: 仅申请查询映像路径所需权限，调用结束即关闭句柄。
     unsafe {
         let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
@@ -148,7 +165,7 @@ pub(super) fn is_qq_process(pid: u32) -> bool {
             && String::from_utf16_lossy(&path[..len as usize])
                 .rsplit('\\')
                 .next()
-                .is_some_and(|name| name.eq_ignore_ascii_case("QQMusic.exe"))
+                .is_some_and(|name| name.eq_ignore_ascii_case(exe))
     }
 }
 
@@ -156,10 +173,16 @@ pub(super) fn is_qq_process(pid: u32) -> bool {
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "需要网易云音乐主窗口"]
+    fn desktop_cloud_window() {
+        assert!(main_window(Kind::Cloud).is_some());
+    }
+
+    #[test]
     fn qq_music_sources_only() {
-        assert!(matches("Tencent.QQMusic"));
-        assert!(matches("QQMusic.exe"));
-        assert!(matches("tencent.qqmusic"));
+        assert!(matches_qq("Tencent.QQMusic"));
+        assert!(matches_qq("QQMusic.exe"));
+        assert!(matches_qq("tencent.qqmusic"));
         for other in [
             "MSEdge",
             "chrome.exe",
@@ -168,7 +191,7 @@ mod tests {
             "Other.QQMusic",
             "",
         ] {
-            assert!(!matches(other));
+            assert!(!matches_qq(other));
         }
     }
 

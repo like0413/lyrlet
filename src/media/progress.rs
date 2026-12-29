@@ -1,8 +1,8 @@
 use super::{Session, Update};
 
-// QQ 音乐持续推送 GSMTC 时间轴，直接使用实际位置，不做本地计时推演。
+// 优先使用播放器推送的 GSMTC 时间轴。
 #[derive(Default)]
-pub(super) struct QqProgress {
+pub(super) struct Progress {
     last: Option<Sample>,
     previous: Option<Sample>,
 }
@@ -15,7 +15,7 @@ struct Sample {
 
 const SECOND: i64 = 10_000_000; // WinRT TimeSpan 的单位为 100 ns。
 
-impl QqProgress {
+impl Progress {
     pub fn track_changed(&mut self) {
         // 时间轴先于标题归零时可以直接采用；标题先到时暂时丢弃上一首的大进度。
         if let Some(last) = self.last.take() {
@@ -81,7 +81,7 @@ mod tests {
 
     #[test]
     fn no_duplicate_pushes() {
-        let mut p = QqProgress::default();
+        let mut p = Progress::default();
         assert_eq!(p.observe(10, 210, 110), Some(0.5));
         assert_eq!(p.observe(10, 210, 110), None);
         assert_eq!(p.observe(10, 210, 60), Some(0.25));
@@ -92,7 +92,7 @@ mod tests {
 
     #[test]
     fn title_first_discards_old_position_but_accepts_new_duration() {
-        let mut p = QqProgress::default();
+        let mut p = Progress::default();
         p.observe(0, 200 * SECOND, 120 * SECOND);
         p.track_changed();
         assert_eq!(p.observe(0, 200 * SECOND, 121 * SECOND), None);
@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn timeline_first_survives_title_and_same_duration_restart() {
-        let mut p = QqProgress::default();
+        let mut p = Progress::default();
         p.observe(0, 200 * SECOND, 120 * SECOND);
         assert_eq!(p.observe(0, 200 * SECOND, 0), Some(0.));
         p.track_changed();

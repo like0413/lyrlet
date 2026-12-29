@@ -1,9 +1,9 @@
 mod progress;
-mod qq;
 mod qq_lyrics;
 mod volume;
+mod window;
 use crate::cover::{self, Cover};
-use progress::QqProgress;
+use progress::Progress;
 use std::{
     sync::Arc,
     sync::mpsc::{Receiver, RecvTimeoutError, Sender},
@@ -83,6 +83,7 @@ pub enum VolumeInput {
 
 pub enum Event {
     Rebind,
+    Reselect,
     Lyrics(bool),
     Track(u64),
     Playback(u64),
@@ -95,25 +96,25 @@ pub enum Event {
 
 // 在订阅、读取曲目和发送控制命令之前统一选择支持的播放器。
 enum Player {
+    CloudMusic {
+        toggle: window::Toggle,
+    },
     QqMusic {
-        toggle: qq::Toggle,
+        toggle: window::Toggle,
         lyrics: Arc<qq_lyrics::LyricsIndex>,
     },
 }
 
 impl Player {
-    fn lyrics(&self, key: &TrackKey, duration_ms: Option<u64>) -> Option<crate::lyrics::Sheet> {
-        match self {
-            Self::QqMusic { lyrics, .. } => {
-                lyrics.load(&key.title, &key.artist, &key.album, duration_ms)
-            }
-        }
-    }
-
     fn from_source(source: &str, lyrics: &Arc<qq_lyrics::LyricsIndex>) -> Option<Self> {
-        if qq::matches(source) {
+        if source.eq_ignore_ascii_case("cloudmusic.exe") {
+            return Some(Self::CloudMusic {
+                toggle: window::Toggle::default(),
+            });
+        }
+        if window::matches_qq(source) {
             return Some(Self::QqMusic {
-                toggle: qq::Toggle::default(),
+                toggle: window::Toggle::default(),
                 lyrics: Arc::clone(lyrics),
             });
         }
@@ -121,11 +122,45 @@ impl Player {
     }
 }
 
+// 监视未选中的播放器，以便它从暂停恢复时也能接管面板。
+struct Standby(Session, i64);
+impl Drop for Standby {
+    fn drop(&mut self) {
+        let _ = self.0.RemovePlaybackInfoChanged(self.1);
+    }
+}
+
+// 播放中优先跟随系统当前会话。全部暂停时保留原播放器，便于再次点击播放。
+fn priority(playing: bool, current: bool, previous: bool) -> (bool, bool, bool) {
+    if playing {
+        (true, current, previous)
+    } else {
+        (false, previous, current)
+    }
+}
+
+#[test]
+fn switching_players_respects_playback_and_pause() {
+    assert!(priority(true, false, false) > priority(false, true, true));
+    assert!(priority(true, true, false) > priority(true, false, true));
+    assert!(priority(false, false, true) > priority(false, true, false));
+    assert!(priority(false, true, false) > priority(false, false, false));
+}
+
 fn supported_session(
     manager: &Manager,
     lyrics: &Arc<qq_lyrics::LyricsIndex>,
+    tx: &Sender<Event>,
+    standby: &mut Vec<Standby>,
+    active: Option<&Session>,
 ) -> Result<Option<(Session, Player)>> {
     let sessions = manager.GetSessions()?;
+    let current = manager
+        .GetCurrentSession()
+        .and_then(|s| s.SourceAppUserModelId())
+        .ok();
+    let previous = active.and_then(|s| s.SourceAppUserModelId().ok());
+    let mut candidates = Vec::new();
     for i in 0..sessions.Size()? {
         let Ok(session) = sessions.GetAt(i) else {
             continue;
@@ -134,10 +169,30 @@ fn supported_session(
             continue;
         };
         if let Some(player) = Player::from_source(&source.to_string(), lyrics) {
-            return Ok(Some((session, player)));
+            let rank = priority(
+                playback(&session).is_ok_and(|p| p.playing),
+                current.as_ref() == Some(&source),
+                previous.as_ref() == Some(&source),
+            );
+            candidates.push((rank, session, player));
         }
     }
-    Ok(None)
+    candidates.sort_by_key(|item| std::cmp::Reverse(item.0));
+    let mut candidates = candidates.into_iter();
+    let selected = candidates.next().map(|(_, s, p)| (s, p));
+    *standby = candidates
+        .filter_map(|(_, s, _)| {
+            let tx = tx.clone();
+            let token = s
+                .PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
+                    let _ = tx.send(Event::Reselect);
+                    Ok(())
+                }))
+                .ok()?;
+            Some(Standby(s, token))
+        })
+        .collect();
+    Ok(selected)
 }
 
 struct Watch {
@@ -186,7 +241,7 @@ impl Watch {
                     Ok(())
                 }))?,
         );
-        if matches!(watch.player, Player::QqMusic { .. }) {
+        {
             let tx = sender.clone();
             // 时间轴是可选能力，注册失败不影响原有的歌曲信息和控制。
             watch.timeline = watch
@@ -253,25 +308,48 @@ fn listen(
         let _ = notify.send(Event::Rebind);
         Ok(())
     }))?;
+    let notify = tx.clone();
+    let current_token = manager
+        .CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
+            let _ = notify.send(Event::Reselect);
+            Ok(())
+        }))
+        .ok();
+    let mut standby = Vec::new();
     let mut active: Option<Watch> = None;
     let mut id = 0;
     let mut track = TrackReader::default();
     let mut first = Some(Event::Rebind);
-    while let Some(event) = first.take().or_else(|| track.receive(&rx, id)) {
+    while let Some(mut event) = first.take().or_else(|| track.receive(&rx, id)) {
         if matches!(event, Event::Stop) {
             break;
         }
-        if matches!(event, Event::Rebind) {
-            let Ok(selected) = supported_session(&manager, &lyrics_index) else {
+        if matches!(event, Event::Rebind | Event::Reselect) {
+            let Ok(selected) = supported_session(
+                &manager,
+                &lyrics_index,
+                &tx,
+                &mut standby,
+                active.as_ref().map(|w| &w.session),
+            ) else {
                 continue;
             };
-            // 其他应用加入或退出时，保留 QQ 音乐的订阅、滚动位置和窗口还原状态。
+            // 其他应用加入或退出时，保留当前播放器的订阅、滚动位置和窗口还原状态。
             if id != 0
                 && active.as_ref().map(|watch| &watch.session)
                     == selected.as_ref().map(|(session, _)| session)
             {
                 continue;
             }
+            // GetSessions 可能返回同一播放器的新包装对象。仅状态变化时按来源保留订阅。
+            if matches!(event, Event::Reselect)
+                && let (Some(w), Some((s, _))) = (&active, &selected)
+                && let (Ok(a), Ok(b)) = (w.session.SourceAppUserModelId(), s.SourceAppUserModelId())
+                && a == b
+            {
+                continue;
+            }
+            event = Event::Rebind;
             id += 1;
             track = TrackReader::default();
             active = selected
@@ -292,7 +370,8 @@ fn listen(
         let session = &watch.session;
         match event {
             Event::ToggleWindow(n) if n == id => match &mut watch.player {
-                Player::QqMusic { toggle, .. } => toggle.toggle(),
+                Player::QqMusic { toggle, .. } => toggle.toggle(window::Kind::Qq),
+                Player::CloudMusic { toggle } => toggle.toggle(window::Kind::Cloud),
             },
             Event::Volume(n, input) if n == id => {
                 if let Some(update) = watch.volume.adjust(
@@ -312,7 +391,11 @@ fn listen(
                 track.retry_lyrics(watch, lyrics, &publish);
             }
             Event::Playback(n) if n == id => {
+                let old = watch.last_playback;
                 watch.refresh_playback(&publish);
+                if old != watch.last_playback && !standby.is_empty() {
+                    let _ = tx.send(Event::Reselect);
+                }
                 if watch.timeline.is_some() {
                     track.progress.refresh(&watch.session, &publish);
                     track.retry_lyrics(watch, lyrics, &publish);
@@ -327,6 +410,9 @@ fn listen(
             }
             _ => {}
         }
+    }
+    if let Some(t) = current_token {
+        let _ = manager.RemoveCurrentSessionChanged(t);
     }
     manager.RemoveSessionsChanged(token)
 }
@@ -379,7 +465,7 @@ struct TrackKey {
 
 #[derive(Default)]
 struct TrackReader {
-    progress: QqProgress,
+    progress: Progress,
     key: Option<TrackKey>,
     cover_hash: Option<u64>,
     retry: Option<Instant>,
@@ -462,13 +548,15 @@ impl TrackReader {
     }
 
     fn load_lyrics(&mut self, watch: &Watch, publish: &impl Fn(Update)) -> bool {
+        let Player::QqMusic { lyrics, .. } = &watch.player else {
+            return false;
+        };
         let Some(key) = &self.key else {
             return false;
         };
         let duration = self.progress.duration_ms();
-        let sheet = watch
-            .player
-            .lyrics(key, duration)
+        let sheet = lyrics
+            .load(&key.title, &key.artist, &key.album, duration)
             .filter(|s| {
                 duration.is_none_or(|ms| crate::lyrics::duration_matches(ms, s.duration_ms))
             })
@@ -504,6 +592,7 @@ impl TrackReader {
 
     fn retry_lyrics(&mut self, watch: &Watch, enabled: bool, publish: &impl Fn(Update)) -> bool {
         if !enabled
+            || matches!(watch.player, Player::CloudMusic { .. })
             || self.key.is_none()
             || !self.lyrics_due(self.progress.duration_ms(), Instant::now())
         {
@@ -668,6 +757,10 @@ fn missing_cover_retries_are_bounded_and_interruptible() {
 #[test]
 fn only_supported_players_are_eligible() {
     let index = Arc::new(qq_lyrics::LyricsIndex::default());
+    assert!(matches!(
+        Player::from_source("CloudMusic.exe", &index),
+        Some(Player::CloudMusic { .. })
+    ));
     for sources in [
         ["MSEdge", "Tencent.QQMusic"],
         ["Tencent.QQMusic", "Spotify.exe"],
@@ -680,7 +773,7 @@ fn only_supported_players_are_eligible() {
         ));
     }
     assert!(
-        ["MSEdge", "cloudmusic.exe", "QQMusicHelper.exe"]
+        ["MSEdge", "fake.cloudmusic.exe", "QQMusicHelper.exe"]
             .into_iter()
             .find_map(|source| Player::from_source(source, &index))
             .is_none()
@@ -688,7 +781,7 @@ fn only_supported_players_are_eligible() {
 }
 
 #[test]
-#[ignore = "需要 Windows 桌面，只读检查 QQ 音乐与其他会话并存时的选择"]
+#[ignore = "需要 Windows 桌面，只读检查多播放器并存时的选择"]
 fn desktop_sources() -> Result<()> {
     unsafe {
         RoInitialize(RO_INIT_MULTITHREADED)?;
@@ -696,22 +789,28 @@ fn desktop_sources() -> Result<()> {
     let result = (|| {
         let manager = Manager::RequestAsync()?.join()?;
         let sessions = manager.GetSessions()?;
-        let mut expected = None;
+        let index = Arc::new(qq_lyrics::LyricsIndex::default());
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let selected = supported_session(&manager, &index, &tx, &mut Vec::new(), None)?;
+        if let Some((s, _)) = &selected {
+            println!("selected {:?}", s.SourceAppUserModelId()?);
+        }
         for i in 0..sessions.Size()? {
-            let session = sessions.GetAt(i)?;
-            if qq::matches(&session.SourceAppUserModelId()?.to_string()) {
-                expected = Some(session);
-                break;
+            let s = sessions.GetAt(i)?;
+            if Player::from_source(&s.SourceAppUserModelId()?.to_string(), &index).is_some() {
+                let chosen = &selected.as_ref().unwrap().0;
+                assert!(!playback(&s)?.playing || playback(chosen)?.playing);
+            }
+            if s.SourceAppUserModelId()? == "cloudmusic.exe" {
+                let p = s.TryGetMediaPropertiesAsync()?.join()?;
+                println!(
+                    "timeline {:?}, controls {:?}, art {}",
+                    s.GetTimelineProperties()?.EndTime()?.Duration,
+                    playback(&s)?.enabled,
+                    cover::decode(&read_bytes(p.Thumbnail()?)?).is_some()
+                );
             }
         }
-        let index = Arc::new(qq_lyrics::LyricsIndex::scan());
-        let selected = supported_session(&manager, &index)?.map(|(session, _)| session);
-        println!(
-            "sessions={}, QQ Music selected={}",
-            sessions.Size()?,
-            selected.is_some()
-        );
-        assert_eq!(selected, expected);
         Ok(())
     })();
     unsafe {
