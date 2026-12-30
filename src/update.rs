@@ -223,6 +223,7 @@ impl Drop for Updater {
 }
 
 #[cfg(test)]
+#[path = "../tests/unit/update.rs"]
 mod tests;
 
 impl Updater {

@@ -40,7 +40,9 @@ git config core.hooksPath .githooks
 
 之后每次 `git push` 前都会自动运行 `cargo check --locked --all-targets`，检查不通过时推送会被中止。也可以在仓库根目录手动执行该命令。
 
-需要时可再运行相关测试，例如只改动面板时，可以用 `cargo test --locked -- ui::` 快速迭代。测试不覆盖 `media::qq_lyrics` 模块和标记为 `#[ignore]` 的测试。
+单元测试统一放在 `tests/unit/`，用点号连接模块名。例如，[src/media.rs](src/media.rs) 对应 [tests/unit/media.rs](tests/unit/media.rs)，[src/media/window.rs](src/media/window.rs) 对应 [tests/unit/media.window.rs](tests/unit/media.window.rs)。源码通过 `#[cfg(test)]` 和 `#[path]` 加载测试模块，测试可以访问模块内部实现。共享样本放在 `tests/fixtures/`。直接放在 `tests/` 根目录的 `.rs` 文件由 Cargo 作为独立集成测试编译。
+
+运行 `cargo test --locked` 检查全部默认测试，包括 QQ 音乐歌词缓存测试。只改动面板时，可用 `cargo test --locked -- ui::` 快速验证。标有 `#[ignore]` 的测试默认跳过。
 
 - 修改动画时，使用 `cargo test --release --locked shift_frame_cost -- --ignored --nocapture` 测量模拟数据的离屏合成耗时。对比前后结果时保持缩放、构建模式和机器负载一致。该测试不包含系统窗口呈现时间。
 - 修改窗口行为时，确认 100% 和 125% 缩放下的显示、遮挡后恢复、拖动和鼠标离开。修改媒体状态时，检查暂停、恢复和连续切歌。

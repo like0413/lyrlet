@@ -1,0 +1,67 @@
+use super::*;
+
+#[test]
+fn slides_clip_without_copying_padding() {
+    for (x, y, expected) in [
+        (-1, 0, [2, 3, 0, 4, 6, 7, 0, 8]),
+        (1, 0, [0, 1, 2, 4, 0, 5, 6, 8]),
+        (0, -1, [5, 6, 7, 8, 0, 0, 0, 0]),
+        (0, 1, [0, 0, 0, 0, 1, 2, 3, 4]),
+    ] {
+        let mut pixels = [1, 2, 3, 4, 5, 6, 7, 8];
+        slide_pixels(&mut pixels, 4, 3, 2, POINT { x, y });
+        assert_eq!(pixels, expected);
+    }
+}
+
+#[test]
+fn corners_are_premultiplied_and_clipped() {
+    let clip = Clip {
+        left: 0,
+        right: 300,
+        square_left: true,
+    };
+    let white = 0xffffffff;
+    for radius in [5., 6., 7.5, 9., 12.] {
+        assert_eq!(shade(white, 0, 0, clip, radius), white);
+        assert_eq!(shade(white, 299, 0, clip, radius), 0);
+        let clipped = Clip {
+            left: 12,
+            right: 240,
+            square_left: false,
+        };
+        assert_eq!(shade(white, 11, 20, clipped, radius), 0);
+        assert_eq!(shade(white, 240, 20, clipped, radius), 0);
+        assert_eq!(shade(white, 12, 0, clipped, radius), 0);
+        assert!((0..14).any(|x| {
+            let pixel = shade(white, 12 + x, 0, clipped, radius);
+            assert_eq!(pixel, shade(white, 239 - x, 0, clipped, radius));
+            assert_eq!(pixel, (pixel >> 24) * 0x01010101);
+            pixel != white && pixel != 0
+        }));
+    }
+}
+
+#[test]
+fn transparent_corners_scale_premultiplied_channels_and_alpha() {
+    let clip = Clip {
+        left: 12,
+        right: 300,
+        square_left: false,
+    };
+    let semi = 0x80808080;
+    assert_eq!(shade_alpha(semi, 150, 30, clip, 9.), semi);
+    assert_eq!(shade_alpha(semi, 11, 30, clip, 9.), 0);
+    assert_eq!(shade_alpha(0, 150, 0, clip, 9.), 0);
+    let corner = shade_alpha(semi, 17, 0, clip, 9.);
+    assert_ne!(corner, 0);
+    assert_ne!(corner, semi);
+    let alpha = corner >> 24;
+    assert!(alpha < semi >> 24);
+    for shift in [0, 8, 16] {
+        let channel = (corner >> shift) & 255;
+        assert!(channel <= alpha);
+        assert!(channel.abs_diff(alpha) <= 1);
+    }
+    assert_eq!(shade_alpha(0x01000000, 150, 30, clip, 9.), 0x01000000);
+}

@@ -5,8 +5,6 @@ use cpui::{App, Bitmap, Color, FillRule, Font, FontWeight, Frame, Painter, Path,
 use cpui::{Context, Offscreen, Snapshot, TextAntialias};
 use std::time::{Duration, Instant};
 
-#[cfg(test)]
-const WIDTH: f32 = 240.;
 const DEFAULT_PROGRESS: u32 = 0x56e4cb;
 const WHITE: Color = Color::hex(0xffffff);
 const DARK_INK: u32 = 0x18181b;
@@ -186,18 +184,6 @@ impl TitleMask {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-fn blend_text(dest: &mut [u32], bg: &[u32], mask: &[u32]) {
-    for ((out, &color), &ink) in dest.iter_mut().zip(bg).zip(mask) {
-        let channel = |shift: u32| {
-            let c = (color >> shift) & 255;
-            let a = (ink >> shift) & 255;
-            (c + ((255 - c) * a + 127) / 255) << shift
-        };
-        *out = (color & 0xff000000) | channel(0) | channel(8) | channel(16);
     }
 }
 
@@ -1273,4 +1259,5 @@ fn icon(p: &mut Painter<'_>, action: Action, playing: bool, color: Color, scale:
 }
 
 #[cfg(test)]
+#[path = "../tests/unit/ui.rs"]
 mod tests;

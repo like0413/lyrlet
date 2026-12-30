@@ -2,6 +2,19 @@ use super::*;
 use cpui::{Context, Offscreen, Theme};
 use image::{Rgba, RgbaImage};
 
+const WIDTH: f32 = 240.;
+
+fn blend_text(dest: &mut [u32], bg: &[u32], mask: &[u32]) {
+    for ((out, &color), &ink) in dest.iter_mut().zip(bg).zip(mask) {
+        let channel = |shift: u32| {
+            let c = (color >> shift) & 255;
+            let a = (ink >> shift) & 255;
+            (c + ((255 - c) * a + 127) / 255) << shift
+        };
+        *out = (color & 0xff000000) | channel(0) | channel(8) | channel(16);
+    }
+}
+
 #[test]
 fn new_theme_recolors_only_the_existing_line() {
     let mut panel = Panel {

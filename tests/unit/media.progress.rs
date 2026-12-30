@@ -1,0 +1,35 @@
+use super::*;
+
+#[test]
+fn no_duplicate_pushes() {
+    let mut p = Progress::default();
+    assert_eq!(p.observe(10, 210, 110), Some(0.5));
+    assert_eq!(p.observe(10, 210, 110), None);
+    assert_eq!(p.observe(10, 210, 60), Some(0.25));
+    assert_eq!(p.observe(10, 210, 260), Some(1.));
+    assert_eq!(p.observe(0, 0, 0), Some(0.));
+    assert_eq!(p.observe(0, 0, 0), None);
+}
+
+#[test]
+fn title_first_discards_old_position_but_accepts_new_duration() {
+    let mut p = Progress::default();
+    p.observe(0, 200 * SECOND, 120 * SECOND);
+    p.track_changed();
+    assert_eq!(p.observe(0, 200 * SECOND, 121 * SECOND), None);
+    assert_eq!(p.observe(0, 200 * SECOND, SECOND), Some(0.005));
+    p.observe(0, 200 * SECOND, 110 * SECOND);
+    p.track_changed();
+    assert_eq!(p.observe(0, 220 * SECOND, 110 * SECOND), Some(0.5));
+}
+
+#[test]
+fn timeline_first_survives_title_and_same_duration_restart() {
+    let mut p = Progress::default();
+    p.observe(0, 200 * SECOND, 120 * SECOND);
+    assert_eq!(p.observe(0, 200 * SECOND, 0), Some(0.));
+    p.track_changed();
+    assert_eq!(p.observe(0, 200 * SECOND, 0), Some(0.));
+    assert_eq!(p.observe(0, 200 * SECOND, 80 * SECOND), Some(0.4));
+    assert_eq!(p.observe(0, 200 * SECOND, 0), Some(0.));
+}

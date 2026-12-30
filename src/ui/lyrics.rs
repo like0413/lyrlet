@@ -576,4 +576,5 @@ pub(super) fn lerp(a: u32, b: u32, t: u32) -> u32 {
 }
 
 #[cfg(test)]
+#[path = "../../tests/unit/ui.lyrics.rs"]
 mod tests;

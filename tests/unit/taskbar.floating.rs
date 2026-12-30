@@ -1,0 +1,186 @@
+use super::*;
+
+#[test]
+fn only_button_down_dismisses() {
+    for flags in [1, 4, 16, 64, 256] {
+        assert!(mouse_down(flags));
+    }
+    for flags in [0, 2, 8, 32, 128, 512, 1024, 2048] {
+        assert!(!mouse_down(flags));
+    }
+}
+
+#[test]
+fn snap_to_nearest_work_edge() {
+    let work = RECT {
+        left: -1920,
+        top: 0,
+        right: 0,
+        bottom: 1040,
+    };
+    let size = SIZE { cx: 240, cy: 48 };
+    for (x, y, a, b, e) in [
+        (-1912, 300, -1920, 300, Some(Edge::Left)),
+        (-100, 300, -240, 300, Some(Edge::Right)),
+        (-500, -20, -500, 0, Some(Edge::Top)),
+        (-500, 990, -500, 992, Some(Edge::Bottom)),
+        (-500, 500, -500, 500, None),
+    ] {
+        let (p, edge) = snap(POINT { x, y }, size, work, 10);
+        assert_eq!((p.x, p.y, edge), (a, b, e));
+    }
+}
+
+#[test]
+#[ignore = "需要 Explorer 桌面，短暂显示测试面板"]
+fn floating_smoke() -> Result<()> {
+    let (instance, _) = initialize()?;
+    let mut panel = Panel::default();
+    panel.apply(Update::Session(Some(1)));
+    let mut w = Window::attach(instance, &mut panel)?.unwrap();
+    let layout = layout::Layout::default();
+    w.monitor.update(w.hwnd, layout, true)?;
+    let mut ctx = panel_context(false);
+    w.render(&mut ctx, &mut panel, None, true)?;
+    let bar = w.monitor.bar_rect()?;
+    let grip = (layout::COVER_LEFT * 0.5 * w.scale).round() as i32;
+    let mut rect = RECT::default();
+    unsafe {
+        GetWindowRect(w.hwnd, &mut rect)?;
+    }
+    let mut msg = MSG {
+        message: WM_LBUTTONDOWN,
+        hwnd: w.hwnd,
+        pt: POINT {
+            x: rect.left + grip,
+            y: rect.top + 10,
+        },
+        lParam: LPARAM((10 << 16) + grip as isize),
+        ..Default::default()
+    };
+    w.pointer(&msg, &mut ctx, &mut panel)?;
+    msg.message = WM_MOUSEMOVE;
+    msg.pt = POINT {
+        x: bar.left + 180,
+        y: bar.top - 180,
+    };
+    w.pointer(&msg, &mut ctx, &mut panel)?;
+    w.render(&mut ctx, &mut panel, None, true)?;
+    let popup = w.hwnd;
+    panel.apply(Update::Playback(media::Playback::default()));
+    panel.apply(Update::Session(Some(2)));
+    panel.apply(Update::Track("自动切歌".into(), "歌手".into()));
+    w.render(&mut ctx, &mut panel, None, true)?;
+    assert_eq!(w.hwnd, popup);
+    assert!(unsafe { IsWindowVisible(popup).as_bool() });
+    assert_eq!(w.float.as_ref().unwrap().edge, None);
+    msg.pt = POINT {
+        x: bar.left + grip,
+        y: bar.top - 180,
+    };
+    w.pointer(&msg, &mut ctx, &mut panel)?;
+    assert_ne!(w.hwnd, w.child);
+    w.render(&mut ctx, &mut panel, None, true)?;
+    assert_eq!(unsafe { GetCapture() }, w.hwnd);
+    msg.hwnd = w.hwnd;
+    msg.message = WM_LBUTTONUP;
+    w.pointer(&msg, &mut ctx, &mut panel)?;
+    w.render(&mut ctx, &mut panel, None, true)?;
+    assert_eq!(w.float.as_ref().unwrap().edge, Some(Edge::Left));
+    let mut saved = layout;
+    saved.floating = Some(w.float.as_ref().unwrap().position);
+    drop(w);
+    let mut w = Window::attach(instance, &mut panel)?.unwrap();
+    w.restore_host(saved, panel.width.pixels(w.scale))?;
+    w.render(&mut ctx, &mut panel, None, true)?;
+    msg.hwnd = w.hwnd;
+    assert_eq!(Some(w.float.as_ref().unwrap().position), saved.floating);
+    assert!(w.float.as_ref().unwrap().hidden);
+    panel.apply(Update::Session(Some(2)));
+    panel.apply(Update::Track("新曲目".into(), "歌手".into()));
+    w.render(&mut ctx, &mut panel, None, true)?;
+    assert!(w.float.as_ref().unwrap().hidden);
+    assert!(w.slide_offset().is_none());
+    msg.message = WM_MOUSEMOVE;
+    // 旧窗口内容区域的滞留消息不应展开细条。
+    msg.pt.x = bar.left + 60;
+    assert!(!w.pointer(&msg, &mut ctx, &mut panel)?);
+    assert_ne!(unsafe { WindowFromPoint(msg.pt) }, w.hwnd);
+    msg.pt.x = bar.left + 1;
+    assert_eq!(unsafe { WindowFromPoint(msg.pt) }, w.hwnd);
+    assert!(w.pointer(&msg, &mut ctx, &mut panel)?);
+    w.render(&mut ctx, &mut panel, None, true)?;
+    assert!(!w.float.as_ref().unwrap().hidden);
+    let animate = |w: &mut Window| -> Result<()> {
+        assert!(w.slide_offset().is_some());
+        while w.slide_offset().is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            w.advance_slide()?;
+        }
+        Ok(())
+    };
+    animate(&mut w)?;
+    msg.message = MOUSE_LEAVE;
+    w.pointer(&msg, &mut ctx, &mut panel)?;
+    let start = std::time::Instant::now();
+    loop {
+        let mut timer = MSG::default();
+        if unsafe {
+            PeekMessageW(&mut timer, Some(w.hwnd), WM_TIMER, WM_TIMER, PM_REMOVE).as_bool()
+        } && timer.wParam.0 == HIDE
+        {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 3);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(start.elapsed() >= std::time::Duration::from_millis(650));
+    assert!(w.hide_if_idle());
+    animate(&mut w)?;
+    unsafe {
+        assert_eq!(
+            WindowFromPoint(POINT {
+                x: bar.left + 1,
+                y: msg.pt.y
+            }),
+            w.hwnd
+        );
+        assert_ne!(
+            WindowFromPoint(POINT {
+                x: bar.left + w.tab_size(),
+                y: msg.pt.y
+            }),
+            w.hwnd
+        );
+    }
+    msg.message = WM_MOUSEMOVE;
+    w.pointer(&msg, &mut ctx, &mut panel)?;
+    w.render(&mut ctx, &mut panel, None, true)?;
+    assert!(!w.float.as_ref().unwrap().hidden);
+    animate(&mut w)?;
+    assert_eq!(
+        unsafe {
+            WindowFromPoint(POINT {
+                x: bar.left + 60,
+                y: msg.pt.y,
+            })
+        },
+        w.hwnd
+    );
+    msg.message = WM_LBUTTONDOWN;
+    w.pointer(&msg, &mut ctx, &mut panel)?;
+    msg.message = WM_LBUTTONUP;
+    msg.pt = POINT {
+        x: bar.left + 160,
+        y: bar.top + 10,
+    };
+    w.pointer(&msg, &mut ctx, &mut panel)?;
+    w.render(&mut ctx, &mut panel, None, true)?;
+    assert_eq!(w.hwnd, w.child);
+    unsafe {
+        GetWindowRect(w.hwnd, &mut rect)?;
+    }
+    assert_eq!(rect.top, bar.top);
+    assert!((rect.left + grip - msg.pt.x).abs() <= 1);
+    Ok(())
+}
