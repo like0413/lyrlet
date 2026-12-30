@@ -1,4 +1,5 @@
 use super::*;
+use crate::media::Update;
 
 #[test]
 fn only_button_down_dismisses() {

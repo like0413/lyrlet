@@ -1,5 +1,6 @@
 use super::*;
 use crate::lyrics::Word;
+use cpui::Context;
 
 fn fixture() -> Sheet {
     Sheet {

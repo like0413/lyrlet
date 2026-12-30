@@ -1,3 +1,4 @@
+use super::super::LyricsProvider;
 use super::*;
 
 impl LyricsIndex {

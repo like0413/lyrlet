@@ -1,10 +1,17 @@
 //! 封面读取和缩图独立于播放器控制。请求与结果各只保留最新一份。
-use super::*;
+use super::Event;
+use crate::cover::{self, Cover};
+use std::sync::{Arc, mpsc::Sender};
 use std::sync::{
     Mutex,
     mpsc::{SyncSender, TrySendError, sync_channel},
 };
 use windows::core::AgileReference;
+use windows::{
+    Storage::Streams::{Buffer, DataReader, IRandomAccessStreamReference, InputStreamOptions},
+    Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
+    core::Result,
+};
 
 struct Request {
     id: u64,
@@ -103,3 +110,40 @@ impl Worker {
         self.slots.lock().unwrap().result.take()
     }
 }
+
+pub(super) fn read_bytes(reference: IRandomAccessStreamReference) -> Result<Vec<u8>> {
+    let stream = reference.OpenReadAsync()?.join()?;
+    let result = (|| {
+        let size = stream.Size()?;
+        if !(1..=cover::MAX_BYTES).contains(&size) {
+            return Ok(Vec::new());
+        }
+        let mut bytes = vec![0; size as usize];
+        // 分块读取，避免为较大的封面再分配一整份等长的 WinRT 缓冲区。
+        let capacity = (size as u32).min(128 * 1024);
+        let buffer = Buffer::Create(capacity)?;
+        let mut offset = 0;
+        while offset < bytes.len() {
+            let remaining = (bytes.len() - offset).min(capacity as usize);
+            let data = stream
+                .ReadAsync(&buffer, remaining as u32, InputStreamOptions::None)?
+                .join()?;
+            let count = data.Length()? as usize;
+            if count == 0 || count > remaining {
+                return Ok(Vec::new());
+            }
+            let reader = DataReader::FromBuffer(&data)?;
+            let read = reader.ReadBytes(&mut bytes[offset..offset + count]);
+            reader.Close()?;
+            read?;
+            offset += count;
+        }
+        Ok(bytes)
+    })();
+    stream.Close()?;
+    result
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/media.artwork.rs"]
+mod tests;

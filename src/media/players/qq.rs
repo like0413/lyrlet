@@ -96,12 +96,13 @@ impl LyricsIndex {
             use_user_config,
         }
     }
-
+}
+impl super::LyricsProvider for LyricsIndex {
     /// 按媒体会话给出的曲目信息查询索引并解析命中的缓存。
     ///
     /// `duration_ms` 来自当前播放时间轴，仅在同名缓存有多个版本时用于挑选最接近的
     /// 时长；匹配仍以文件名中的歌名、歌手和专辑为准。
-    pub(super) fn load(
+    fn load(
         &self,
         title: &str,
         artist: &str,
@@ -122,7 +123,8 @@ impl LyricsIndex {
             None
         }
     }
-
+}
+impl LyricsIndex {
     fn try_load(
         &self,
         title: &str,
@@ -944,5 +946,5 @@ fn words(syllables: &[RawSyllable], start: u64, end: u64) -> Option<Vec<Word>> {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/media.qq_lyrics.rs"]
+#[path = "../../../tests/unit/media.players.qq.rs"]
 mod tests;

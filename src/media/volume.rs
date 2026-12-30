@@ -1,4 +1,4 @@
-use super::{Player, Update, VolumeInput, window};
+use super::{Update, VolumeInput, players::Player};
 use std::time::{Duration, Instant};
 use windows::{
     Win32::{
@@ -39,11 +39,6 @@ impl Mixer {
         if steps == 0 && matches!(input, VolumeInput::Wheel(_)) {
             return None;
         }
-        let matches: fn(u32) -> bool = match player {
-            Player::Qq { .. } => window::is_qq_process,
-            Player::Soda { .. } => window::is_soda_process,
-            Player::Cloud { .. } => window::is_cloud_process,
-        };
         // 连续操作复用同一会话，暂停时允许复用非活动会话。播放状态变化会重置缓存。
         let session = match self.cached.take() {
             Some((last, session))
@@ -54,7 +49,7 @@ impl Mixer {
             {
                 session
             }
-            _ => find_session(matches).ok()??,
+            _ => find_session(player).ok()??,
         };
         let volume: ISimpleAudioVolume = session.cast().ok()?;
         // SAFETY: 仅在媒体线程使用已核对进程的会话，保留用户的静音设置。
@@ -81,7 +76,7 @@ fn adjusted(level: f32, steps: i32) -> f32 {
 }
 
 // 枚举输出端点以兼容单独指定输出设备的播放器。暂停时可使用非活动会话。
-fn find_session(matches: fn(u32) -> bool) -> Result<Option<IAudioSessionControl2>> {
+fn find_session(player: &Player) -> Result<Option<IAudioSessionControl2>> {
     // SAFETY: 媒体线程已初始化 WinRT MTA，COM 接口在同一线程释放。
     unsafe {
         let manager: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
@@ -103,7 +98,7 @@ fn find_session(matches: fn(u32) -> bool) -> Result<Option<IAudioSessionControl2
                     continue;
                 };
                 let Ok(pid) = s.GetProcessId() else { continue };
-                if pid == 0 || !matches(pid) {
+                if pid == 0 || !player.matches_process(pid) {
                     continue;
                 }
                 match s.GetState() {

@@ -17,17 +17,14 @@ fn desktop_volume() -> Result<()> {
         RoInitialize(RO_INIT_MULTITHREADED)?;
     }
     let result = (|| {
-        let players = [
-            ("汽水音乐", window::is_soda_process as fn(u32) -> bool),
-            ("网易云音乐", window::is_cloud_process),
-            ("QQ 音乐", window::is_qq_process),
-        ];
-        for (name, matches) in players {
+        let players = crate::media::players::Players::new();
+        for name in ["汽水音乐", "cloudmusic.exe", "QQMusic"] {
+            let player = players.resolve(name).unwrap();
             let start = Instant::now();
-            if let Some(session) = find_session(matches)? {
+            if let Some(session) = find_session(player)? {
                 let volume: ISimpleAudioVolume = session.cast()?;
                 unsafe {
-                    assert!(matches(session.GetProcessId()?));
+                    assert!(player.matches_process(session.GetProcessId()?));
                     println!(
                         "{name} volume={}, active={}, elapsed={:?}",
                         volume.GetMasterVolume()?,

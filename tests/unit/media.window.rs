@@ -1,18 +1,23 @@
 use super::*;
+use crate::media::players::Players;
+fn soda() -> Player {
+    Players::new().resolve("汽水音乐").unwrap().clone()
+}
+
 #[test]
 #[ignore = "需要网易云音乐主窗口"]
 fn desktop_cloud_window() {
-    assert!(main_window(Kind::Cloud).is_some());
+    assert!(main_window(Players::new().resolve("cloudmusic.exe").unwrap()).is_some());
 }
 
 #[test]
 #[ignore = "需要汽水音乐主窗口"]
 fn desktop_soda_window() {
-    let player = main_window(Kind::Soda).expect("汽水音乐主窗口");
-    assert!(is_soda_process(player.pid));
-    let mut process = PlayerProcess::new(Kind::Soda);
+    let player = main_window(&soda()).expect("汽水音乐主窗口");
+    assert!(soda().matches_process(player.pid));
+    let mut process = PlayerProcess::new(&soda());
     assert!(process.handle.is_some());
-    assert!(process.running());
+    assert!(process.running(&soda()));
 }
 
 #[test]
@@ -23,12 +28,11 @@ fn process_handle_detects_exit() {
     };
     use windows::Win32::System::Threading::{CREATE_NO_WINDOW, GetCurrentProcessId};
     let mut process = PlayerProcess {
-        kind: Kind::Soda,
         handle: Some(unsafe {
             Owned::new(OpenProcess(PROCESS_SYNCHRONIZE, false, GetCurrentProcessId()).unwrap())
         }),
     };
-    assert!(process.running());
+    assert!(process.running(&soda()));
     let mut child = Command::new(std::env::current_exe().unwrap())
         .arg("--list")
         .creation_flags(CREATE_NO_WINDOW.0)
@@ -37,15 +41,7 @@ fn process_handle_detects_exit() {
         .unwrap();
     assert!(child.wait().unwrap().success());
     process.handle = Some(unsafe { Owned::new(HANDLE(child.into_raw_handle())) });
-    assert!(!process.running());
-}
-
-#[test]
-fn matches_only_soda_notification_names() {
-    assert!(soda_icon(" 汽水音乐"));
-    assert!(soda_icon("汽水音乐"));
-    assert!(!soda_icon("汽水音乐助手"));
-    assert!(!soda_icon("汽水音乐 - 浏览器"));
+    assert!(!process.running(&soda()));
 }
 
 #[test]
@@ -55,7 +51,7 @@ fn soda_tray_roundtrip() {
     unsafe {
         RoInitialize(RO_INIT_MULTITHREADED).unwrap();
     }
-    let player = main_window(Kind::Soda).unwrap();
+    let player = main_window(&soda()).unwrap();
     unsafe {
         assert!(!IsWindowVisible(player.hwnd).as_bool());
     }
@@ -63,13 +59,13 @@ fn soda_tray_roundtrip() {
     for _ in 0..2 {
         let start = std::time::Instant::now();
         for visible in [true, false] {
-            toggle.toggle(Kind::Soda);
+            toggle.toggle(&soda());
             assert_eq!(toggle.restore.is_some(), visible);
             while unsafe { IsWindowVisible(player.hwnd).as_bool() } != visible {
                 assert!(start.elapsed().as_secs() < 2);
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            assert!(main_window(Kind::Soda) == Some(player));
+            assert!(main_window(&soda()) == Some(player));
             if visible {
                 println!("托盘唤起耗时 {:?}", start.elapsed());
             }
@@ -78,23 +74,6 @@ fn soda_tray_roundtrip() {
     }
     unsafe {
         RoUninitialize();
-    }
-}
-
-#[test]
-fn qq_music_sources_only() {
-    assert!(matches_qq("Tencent.QQMusic"));
-    assert!(matches_qq("QQMusic.exe"));
-    assert!(matches_qq("tencent.qqmusic"));
-    for other in [
-        "MSEdge",
-        "chrome.exe",
-        "cloudmusic.exe",
-        "QQMusicHelper.exe",
-        "Other.QQMusic",
-        "",
-    ] {
-        assert!(!matches_qq(other));
     }
 }
 

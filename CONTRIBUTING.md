@@ -20,15 +20,28 @@ cargo run --locked
 | 想了解的行为 | 入口 |
 | --- | --- |
 | 启动、单实例和托盘菜单 | [main.rs](src/main.rs)、[desktop.rs](src/desktop.rs) |
-| 任务栏挂载、窗口消息与绘制调度 | [taskbar.rs](src/taskbar.rs)、[窗口图层](src/taskbar/layer.rs) |
-| 位置、宽度、遮挡和设置持久化 | [layout.rs](src/layout.rs)、[任务栏按钮边界](src/layout/buttons.rs) |
-| 媒体事件、进度和应用音量 | [media.rs](src/media.rs)、[进度](src/media/progress.rs)、[音量](src/media/volume.rs) |
+| 任务栏挂载、窗口消息与悬浮交互 | [taskbar.rs](src/taskbar.rs)、[消息循环](src/taskbar/events.rs)、[悬浮窗口](src/taskbar/floating.rs) |
+| 位置、宽度、遮挡和设置持久化 | [layout.rs](src/layout.rs)、[任务栏按钮边界](src/layout/buttons.rs)、[布局设置](src/layout/settings.rs) |
+| 媒体事件与线程通信 | [media.rs](src/media.rs)、[消息合并](src/media/mailbox.rs) |
+| 播放器识别和专有功能 | [播放器配置](src/media/players.rs)、[QQ 音乐歌词](src/media/players/qq.rs)、[汽水音乐托盘](src/media/players/soda.rs) |
+| 会话选择、播放控制和应用音量 | [会话](src/media/session.rs)、[主窗口](src/media/window.rs)、[音量](src/media/volume.rs) |
+| 曲目切换、时间轴和封面加载 | [曲目](src/media/track.rs)、[进度](src/media/progress.rs)、[后台封面任务](src/media/artwork.rs) |
 | 封面处理与主题色 | [cover.rs](src/cover.rs)、[theme.rs](src/cover/theme.rs) |
-| 按钮、文字、指针交互与动画 | [ui.rs](src/ui.rs)、[歌词绘制](src/ui/lyrics.rs) |
+| 按钮、文字、指针交互与动画 | [ui.rs](src/ui.rs)、[离屏合成](src/ui/surface.rs)、[歌词绘制](src/ui/lyrics.rs) |
 | 歌词校验和播放时钟 | [lyrics.rs](src/lyrics.rs) |
 | 更新状态、下载和校验 | [update.rs](src/update.rs)、[HTTP](src/update/http.rs) |
 
 媒体线程用 `Update` 向窗口线程发送状态，窗口线程通过 `Panel::apply` 更新面板。按钮操作沿 `Event` 返回媒体线程。修改渲染时，请避免在每帧读取文件、查询播放器或重建字体。涉及 Win32 的 `unsafe` 代码，请写清句柄归属和有效期。
+
+## 接入新的播放器
+
+先在 [Players::new](src/media/players.rs) 里登记播放器。可执行文件名用于核对主窗口和音频进程，也会参与媒体来源匹配。其他来源标识放入 `aliases`，按完整名称匹配，避免误认浏览器或辅助进程。
+
+- 确认播放器能持续提供有效的时间轴后，再启用 `timeline`。
+- 需要特殊唤起方式时提供 `restore_from_tray`。返回 `false` 会回退到显示已有窗口。
+- 有本地歌词来源时实现 `LyricsProvider`。同一媒体线程内复用索引，首次请求歌词时才读取缓存。
+
+通用的播放控制、音量和窗口操作由所有播放器共享。仅在有专用逻辑时增加 `src/media/players/` 下的模块。切歌时重置单曲状态，切换播放器时才替换会话订阅。新增来源后，在 [播放器测试](tests/unit/media.players.rs) 中覆盖合法别名、相似名称和可用能力，并检查多播放器同时运行时的选择顺序。
 
 ## 验证改动
 

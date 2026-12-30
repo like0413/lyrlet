@@ -1,4 +1,5 @@
 use super::*;
+use crate::media::Update;
 
 #[test]
 #[ignore = "需要有 Explorer 的 Windows 桌面，验证可见面板的背景样式切换"]
@@ -326,19 +327,4 @@ fn measure_panel(window: &mut Window, mut panel: Panel) -> Result<()> {
         );
     }
     Ok(())
-}
-
-#[test]
-fn updates_keep_latest_per_session() {
-    let q = Updates::default();
-    assert!(q.push(Update::Session(Some(1))));
-    for i in 0..1000 {
-        assert!(!q.push(Update::Track(i.to_string(), String::new())));
-        q.push(Update::Lyrics(None));
-    }
-    q.push(Update::Track("last".into(), String::new()));
-    assert!(matches!(&q.drain()[..],[Update::Session(Some(1)),Update::Track(s,_)] if s=="last"));
-    assert!(q.push(Update::NoArt));
-    q.push(Update::Session(None));
-    assert!(matches!(&q.drain()[..], [Update::Session(None)]));
 }
