@@ -33,3 +33,15 @@ fn timeline_first_survives_title_and_same_duration_restart() {
     assert_eq!(p.observe(0, 200 * SECOND, 80 * SECOND), Some(0.4));
     assert_eq!(p.observe(0, 200 * SECOND, 0), Some(0.));
 }
+
+#[test]
+fn resume_same_duration_after_skip() {
+    let mut p = Progress::default();
+    p.observe(0, 200 * SECOND, 120 * SECOND);
+    p.track_changed();
+    assert_eq!(p.observe(0, 200 * SECOND, 120 * SECOND), None);
+    assert_eq!(p.observe(0, 200 * SECOND, 121 * SECOND), Some(0.605));
+    p.track_changed();
+    p.changed_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+    assert!(p.observe(0, 200 * SECOND, 121 * SECOND).is_some());
+}

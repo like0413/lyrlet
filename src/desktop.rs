@@ -36,6 +36,7 @@ pub struct Desktop {
     instance: SingleInstance,
     updater: crate::update::Updater,
     tray: Option<Tray>,
+    tray_retry: Option<(usize, Waker, Bitmap)>,
     pub enabled: bool,
     pub layout: Layout,
 }
@@ -53,27 +54,33 @@ impl Desktop {
         follow_menu_theme();
         startup::initialize();
         let icon = Bitmap::from_png(TRAY_ICON)?;
-        let tray = match Tray::new(APP_ID, &icon) {
-            Ok(tray) => {
-                tray.wake_with(wake.clone());
-                tray.set_tooltip(NAME);
-                Some(tray)
-            }
-            Err(error) => {
-                // 托盘不可用时仍允许任务栏面板挂载。
-                eprintln!("系统托盘不可用: {error}");
-                None
-            }
-        };
+        let tray = Self::create_tray(&icon, &wake);
+        let tray_retry = tray.is_none().then(|| {
+            crate::diagnostic(
+                "tray",
+                format_args!("托盘创建失败，开机自启注册状态 {}", startup::enabled()),
+            );
+            let id =
+                unsafe { windows::Win32::UI::WindowsAndMessaging::SetTimer(None, 0, 3000, None) };
+            (id, wake.clone(), icon)
+        });
         let desktop = Self {
             instance,
             updater: crate::update::Updater::new(wake),
             tray,
+            tray_retry,
             enabled: true,
             layout: Layout::load(),
         };
         desktop.update_menu();
         Ok(desktop)
+    }
+
+    fn create_tray(icon: &Bitmap, wake: &Waker) -> Option<Tray> {
+        let tray = Tray::new(APP_ID, icon).ok()?;
+        tray.wake_with(wake.clone());
+        tray.set_tooltip(NAME);
+        Some(tray)
     }
 
     fn update_menu(&self) {
@@ -109,12 +116,32 @@ impl Desktop {
     }
 
     pub fn on_timer(&mut self, id: usize) -> bool {
+        if let Some((timer, wake, icon)) = &self.tray_retry
+            && *timer == id
+        {
+            if let Some(tray) = Self::create_tray(icon, wake) {
+                self.tray = Some(tray);
+                self.stop_retry();
+                self.update_menu();
+            }
+            return false;
+        }
         let ready = self.updater.ready();
         let exit = self.updater.on_timer(id);
         if ready && !self.updater.ready() {
             self.update_menu();
         }
         exit
+    }
+
+    fn stop_retry(&mut self) {
+        if let Some((id, _, _)) = self.tray_retry.take()
+            && id != 0
+        {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(None, id);
+            }
+        }
     }
 
     pub fn poll(&mut self) -> Change {
@@ -171,3 +198,9 @@ impl Desktop {
 #[cfg(test)]
 #[path = "../tests/unit/desktop.rs"]
 mod tests;
+
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        self.stop_retry();
+    }
+}

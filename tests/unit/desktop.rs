@@ -15,6 +15,7 @@ fn second_launch_restores_hidden_panel() {
         instance,
         updater: crate::update::Updater::new(Waker::new(|| {})),
         tray: None,
+        tray_retry: None,
         enabled: false,
         layout: Layout::default(),
     };

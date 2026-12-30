@@ -15,7 +15,7 @@ fn backdrop_switch_smoke() -> Result<()> {
     window.render(&mut ctx, &mut panel, None, true)?;
     unsafe { assert!(IsWindowVisible(window.hwnd).as_bool()) };
 
-    // 从可见的封面模式切换到模糊模式，验证短暂隐藏后能捕获并重新呈现。
+    // 从可见的封面模式切换到模糊模式，验证能捕获并重新呈现。
     panel.set_background(layout::BackgroundStyle::Blur);
     window.render(&mut ctx, &mut panel, None, true)?;
     assert!(window.blur_capture.is_some());
@@ -326,4 +326,19 @@ fn measure_panel(window: &mut Window, mut panel: Panel) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[test]
+fn updates_keep_latest_per_session() {
+    let q = Updates::default();
+    assert!(q.push(Update::Session(Some(1))));
+    for i in 0..1000 {
+        assert!(!q.push(Update::Track(i.to_string(), String::new())));
+        q.push(Update::Lyrics(None));
+    }
+    q.push(Update::Track("last".into(), String::new()));
+    assert!(matches!(&q.drain()[..],[Update::Session(Some(1)),Update::Track(s,_)] if s=="last"));
+    assert!(q.push(Update::NoArt));
+    q.push(Update::Session(None));
+    assert!(matches!(&q.drain()[..], [Update::Session(None)]));
 }

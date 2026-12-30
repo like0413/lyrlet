@@ -29,6 +29,7 @@ struct Marquee {
     period: u32,
     last_step: Option<Instant>,
     mask: Option<TitleMask>,
+    failed_mask: Option<(f32, f32)>,
 }
 
 impl Marquee {
@@ -42,6 +43,7 @@ impl Marquee {
         let period = ((width + GAP) * scale).round() as u32;
         if self.period != period {
             self.mask = None;
+            self.failed_mask = None;
             self.period = period;
         }
         if self.pixels >= self.period {
@@ -124,7 +126,7 @@ impl TitleMask {
         ink: u32,
     ) {
         let left = (text_left * self.scale).round() as usize;
-        let width = ((text_left + available) * self.scale).round() as usize - left;
+        let width = (((text_left + available) * self.scale).round() as usize).saturating_sub(left);
         let edge = ((6. * self.scale).round() as usize).min(width / 2);
         let strength = ((offset.min(period - offset) as f32) / (6. * self.scale)).min(1.);
         // 循环边界最多拆成两段。中间区域无渐隐，使用连续切片做整数混合。
@@ -573,7 +575,7 @@ impl Panel {
 
     fn cover_left(&self) -> f32 {
         if self.locks.position {
-            ((self.height - COVER_SIZE) / 2.).max(0.)
+            ((self.height - COVER_SIZE) / 2.).clamp(0., COVER_LEFT)
         } else {
             COVER_LEFT
         }
@@ -894,6 +896,7 @@ impl Panel {
         let scrolling = self.marquee.interval_ms.is_some();
         let scale = ui.scale_factor();
         if scrolling
+            && self.marquee.failed_mask != Some((scale, self.height))
             && self
                 .marquee
                 .mask
@@ -908,6 +911,7 @@ impl Panel {
                 self.height,
                 self.artist.is_empty(),
             );
+            self.marquee.failed_mask = self.marquee.mask.is_none().then_some((scale, self.height));
         }
         let ink = self.ink();
         ui.canvas(available, TEXT_HEIGHT).paint(|p| {

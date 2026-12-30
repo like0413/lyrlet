@@ -5,6 +5,8 @@ use super::{Session, Update};
 pub(super) struct Progress {
     last: Option<Sample>,
     previous: Option<Sample>,
+    changed_at: Option<std::time::Instant>,
+    candidate: Option<i64>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -18,6 +20,8 @@ const SECOND: i64 = 10_000_000; // WinRT TimeSpan 的单位为 100 ns。
 impl Progress {
     pub fn track_changed(&mut self) {
         // 时间轴先于标题归零时可以直接采用；标题先到时暂时丢弃上一首的大进度。
+        self.changed_at = Some(std::time::Instant::now());
+        self.candidate = None;
         if let Some(last) = self.last.take() {
             self.previous = Some(last).filter(|s| s.position > 3 * SECOND);
         }
@@ -63,11 +67,21 @@ impl Progress {
             return None;
         }
         if let Some(old) = self.previous
+            && self
+                .changed_at
+                .is_some_and(|start| start.elapsed() < std::time::Duration::from_millis(800))
             && duration == old.duration
             && position > 3 * SECOND
             && position.abs_diff(old.position) <= 5 * SECOND as u64
         {
-            return None;
+            // 同时长续播连续向前推进时提前接受，不让旧值过滤无限持续。
+            if self
+                .candidate
+                .replace(position)
+                .is_none_or(|prev| position <= prev)
+            {
+                return None;
+            }
         }
         self.previous = None;
         self.last = Some(sample);

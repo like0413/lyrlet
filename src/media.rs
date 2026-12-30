@@ -1,3 +1,4 @@
+mod artwork;
 mod progress;
 mod qq_lyrics;
 mod volume;
@@ -5,8 +6,11 @@ mod window;
 use crate::cover::{self, Cover};
 use progress::Progress;
 use std::{
-    sync::Arc,
     sync::mpsc::{Receiver, RecvTimeoutError, Sender},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU8, Ordering},
+    },
     time::{Duration, Instant},
 };
 use windows::{
@@ -73,6 +77,7 @@ pub enum VolumeInput {
 }
 
 pub enum Event {
+    Artwork,
     Rebind,
     Reselect,
     Lyrics(bool),
@@ -82,6 +87,7 @@ pub enum Event {
     Command(u64, Action),
     ToggleWindow(u64),
     Volume(u64, VolumeInput),
+    Slider(u64, Arc<AtomicU8>),
     Stop,
 }
 
@@ -158,13 +164,18 @@ fn supported_session(
         .and_then(|s| s.SourceAppUserModelId())
         .ok();
     let previous = active.and_then(|s| s.SourceAppUserModelId().ok());
+    let mut failure = None;
     let mut candidates = Vec::new();
     for i in 0..sessions.Size()? {
-        let Ok(session) = sessions.GetAt(i) else {
-            continue;
-        };
-        let Ok(source) = session.SourceAppUserModelId() else {
-            continue;
+        let (session, source) = match sessions
+            .GetAt(i)
+            .and_then(|s| Ok((s.clone(), s.SourceAppUserModelId()?)))
+        {
+            Ok(pair) => pair,
+            Err(error) => {
+                failure = Some(error);
+                continue;
+            }
         };
         if let Some(player) = Player::from_source(&source.to_string(), lyrics) {
             let rank = priority(
@@ -174,6 +185,11 @@ fn supported_session(
             );
             candidates.push((rank, session, player));
         }
+    }
+    if candidates.is_empty()
+        && let Some(error) = failure
+    {
+        return Err(error);
     }
     candidates.sort_by_key(|item| std::cmp::Reverse(item.0));
     let mut candidates = candidates.into_iter();
@@ -193,8 +209,23 @@ fn supported_session(
     Ok(selected)
 }
 
+#[derive(Default)]
+struct Pending {
+    track: AtomicBool,
+    timeline: AtomicBool,
+    playback: AtomicBool,
+}
+
+fn notify_once(flag: &AtomicBool, tx: &Sender<Event>, event: Event) {
+    if !flag.swap(true, Ordering::AcqRel) {
+        let _ = tx.send(event);
+    }
+}
+
 struct Watch {
+    pending: Arc<Pending>,
     process: window::PlayerProcess,
+    missing_since: Option<Instant>,
     session: Session,
     track: Option<i64>,
     playback: Option<i64>,
@@ -205,6 +236,20 @@ struct Watch {
 }
 
 impl Watch {
+    fn keep_panel(&mut self) -> bool {
+        if self.process.running() {
+            self.missing_since = None;
+            return true;
+        }
+        // 主窗口可能正在重建。只有无法取得进程句柄时才给三秒确认时间。
+        !self.process.has_handle()
+            && self
+                .missing_since
+                .get_or_insert_with(Instant::now)
+                .elapsed()
+                < Duration::from_secs(3)
+    }
+
     fn refresh_playback(&mut self, publish: &impl Fn(Update)) {
         let Ok(state) = playback(&self.session) else {
             return;
@@ -223,6 +268,8 @@ impl Watch {
 
     fn new(session: Session, player: Player, id: u64, sender: Sender<Event>) -> Result<Self> {
         let mut watch = Self {
+            pending: Arc::default(),
+            missing_since: None,
             process: window::PlayerProcess::new(player.kind()),
             session,
             track: None,
@@ -233,11 +280,12 @@ impl Watch {
             last_playback: None,
         };
         let tx = sender.clone();
+        let pending = watch.pending.clone();
         watch.track = Some(
             watch
                 .session
                 .MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
-                    let _ = tx.send(Event::Track(id));
+                    notify_once(&pending.track, &tx, Event::Track(id));
                     Ok(())
                 }))?,
         );
@@ -245,17 +293,19 @@ impl Watch {
         if !matches!(watch.player, Player::Soda { .. }) {
             let tx = sender.clone();
             // 时间轴是可选能力，注册失败不影响原有的歌曲信息和控制。
+            let pending = watch.pending.clone();
             watch.timeline = watch
                 .session
                 .TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
-                    let _ = tx.send(Event::Timeline(id));
+                    notify_once(&pending.timeline, &tx, Event::Timeline(id));
                     Ok(())
                 }))
                 .ok();
         }
+        let pending = watch.pending.clone();
         watch.playback = Some(watch.session.PlaybackInfoChanged(&TypedEventHandler::new(
             move |_, _| {
-                let _ = sender.send(Event::Playback(id));
+                notify_once(&pending.playback, &sender, Event::Playback(id));
                 Ok(())
             },
         ))?);
@@ -283,8 +333,8 @@ pub fn run(
     rx: Receiver<Event>,
     publish: impl Fn(Update),
 ) -> Result<()> {
-    // QQ 歌词目录只在程序启动时扫描一次，切歌时复用这份索引。
-    let lyrics_index = Arc::new(qq_lyrics::LyricsIndex::scan());
+    // 首次需要 QQ 歌词时才读取缓存目录。
+    let lyrics_index = Arc::new(qq_lyrics::LyricsIndex::lazy());
     // SAFETY: 专用线程首次初始化 WinRT，所有会话和事件在反初始化前释放。
     unsafe {
         RoInitialize(RO_INIT_MULTITHREADED)?;
@@ -322,7 +372,14 @@ fn connect_media<T>(
     unreachable!()
 }
 
-// 只有播放会话中断时才定期检查主进程，并补查可能漏掉的会话恢复通知。
+// 空会话按事件等待，查询或订阅出错则安排一次重查，避免启动时错过播放器。
+fn checked_selection<T>(result: Result<T>, retry: &mut Option<Instant>) -> Option<T> {
+    *retry = result
+        .is_err()
+        .then(|| Instant::now() + Duration::from_secs(1));
+    result.ok()
+}
+
 fn wait_for_session(rx: &Receiver<Event>, deadline: Instant) -> Option<Event> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
@@ -345,7 +402,7 @@ fn replace_watch(
 ) -> Option<Instant> {
     if next.is_none()
         && let Some(watch) = active
-        && watch.process.running()
+        && watch.keep_panel()
     {
         if !waiting {
             let paused = Playback {
@@ -392,10 +449,14 @@ fn listen(
     let mut active: Option<Watch> = None;
     let mut id = 0;
     let mut track = TrackReader::default();
+    let mut artwork = artwork::Worker::new(tx.clone());
     let mut first = Some(Event::Rebind);
     let mut recheck = None;
+    let mut disconnected = false;
     while let Some(mut event) = first.take().or_else(|| {
-        if let Some(deadline) = recheck {
+        if let Some(deadline) = recheck
+            && (disconnected || track.retry.is_none_or(|t| t >= deadline))
+        {
             wait_for_session(&rx, deadline)
         } else {
             track.receive(&rx, id)
@@ -404,18 +465,27 @@ fn listen(
         if matches!(event, Event::Stop) {
             break;
         }
+        if matches!(event, Event::Artwork) {
+            if let Some((job, image)) = artwork.take()
+                && !disconnected
+            {
+                track.complete(job, image, &publish);
+            }
+            continue;
+        }
         if matches!(event, Event::Rebind | Event::Reselect) {
-            let waiting = recheck.is_some();
-            let selected = match supported_session(
-                &manager,
-                &lyrics_index,
-                &tx,
-                &mut standby,
-                active.as_ref().map(|w| &w.session),
-            ) {
-                Ok(selected) => selected,
-                Err(_) if active.is_some() => None,
-                Err(_) => continue,
+            let waiting = disconnected;
+            let Some(selected) = checked_selection(
+                supported_session(
+                    &manager,
+                    &lyrics_index,
+                    &tx,
+                    &mut standby,
+                    active.as_ref().map(|w| &w.session),
+                ),
+                &mut recheck,
+            ) else {
+                continue;
             };
             // 其他应用加入或退出时，保留当前播放器的订阅、滚动位置和窗口还原状态。
             if !waiting
@@ -434,10 +504,17 @@ fn listen(
             {
                 continue;
             }
-            let next = selected
-                .and_then(|(session, player)| Watch::new(session, player, id + 1, tx.clone()).ok());
+            let Some(next) = checked_selection(
+                selected
+                    .map(|(session, player)| Watch::new(session, player, id + 1, tx.clone()))
+                    .transpose(),
+                &mut recheck,
+            ) else {
+                continue;
+            };
             recheck = replace_watch(&mut active, next, id + 1, waiting, &publish);
-            if recheck.is_some() {
+            disconnected = recheck.is_some();
+            if disconnected {
                 continue;
             }
             event = Event::Rebind;
@@ -455,6 +532,15 @@ fn listen(
             continue;
         }
         let Some(watch) = &mut active else { continue };
+        match event {
+            Event::Track(n) if n == id => watch.pending.track.store(false, Ordering::Release),
+            Event::Timeline(n) if n == id => watch.pending.timeline.store(false, Ordering::Release),
+            Event::Playback(n) if n == id => watch.pending.playback.store(false, Ordering::Release),
+            Event::Slider(n, ref value) if n == id => {
+                event = Event::Volume(n, VolumeInput::Set(value.swap(u8::MAX, Ordering::AcqRel)))
+            }
+            _ => {}
+        }
         let session = &watch.session;
         match event {
             Event::ToggleWindow(n) if n == id => match &mut watch.player {
@@ -472,7 +558,7 @@ fn listen(
                 }
             }
             // 断开时仍可唤起主窗口和调音量，不向失效会话发送命令。
-            _ if recheck.is_some() => continue,
+            _ if disconnected => continue,
             Event::Command(n, action) if n == id => {
                 let _ = control(session, action);
                 watch.refresh_playback(&publish);
@@ -497,7 +583,7 @@ fn listen(
                 if matches!(event, Event::Rebind) {
                     watch.refresh_playback(&publish);
                 }
-                track.refresh(watch, lyrics, &publish);
+                track.refresh(watch, lyrics, &publish, &mut artwork);
             }
             _ => {}
         }
@@ -559,6 +645,7 @@ struct TrackReader {
     progress: Progress,
     key: Option<TrackKey>,
     cover_hash: Option<u64>,
+    pending: Option<u64>,
     retry: Option<Instant>,
     attempts: usize,
     lyrics_duration: Option<u64>,
@@ -572,7 +659,13 @@ impl TrackReader {
         let Some(deadline) = self.retry else {
             return rx.recv().ok();
         };
-        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            self.retry = None;
+            self.attempts += 1;
+            return Some(Event::Track(id));
+        }
+        match rx.recv_timeout(remaining) {
             Ok(event) => Some(event),
             Err(RecvTimeoutError::Timeout) => {
                 self.retry = None;
@@ -583,7 +676,13 @@ impl TrackReader {
         }
     }
 
-    fn refresh(&mut self, watch: &Watch, lyrics: bool, publish: &impl Fn(Update)) {
+    fn refresh(
+        &mut self,
+        watch: &Watch,
+        lyrics: bool,
+        publish: &impl Fn(Update),
+        artwork: &mut artwork::Worker,
+    ) {
         let session = &watch.session;
         if let Ok(props) = session
             .TryGetMediaPropertiesAsync()
@@ -617,19 +716,20 @@ impl TrackReader {
                 if lyrics {
                     self.load_lyrics(watch, publish);
                 }
-            }
-            if watch.timeline.is_some() {
+            } else if watch.timeline.is_some() {
                 self.progress.refresh(session, publish);
             }
-            if let Ok(bytes) = props.Thumbnail().and_then(read_bytes)
-                && self.accept_cover(&bytes, publish)
+            if let Ok(reference) = props.Thumbnail()
+                && let Some(job) = artwork.submit(&reference, self.cover_hash)
             {
+                self.pending = Some(job);
                 self.retry = None;
-                self.attempts = 0;
                 return;
             }
         }
-        self.missing(publish);
+        if self.pending.is_none() {
+            self.missing(publish);
+        }
     }
 
     fn reset_lyrics(&mut self) {
@@ -692,21 +792,24 @@ impl TrackReader {
         self.load_lyrics(watch, publish)
     }
 
-    // 同一曲目可能重复推送元数据。只记录已成功解码的封面，不保留原始大图。
-    fn accept_cover(&mut self, bytes: &[u8], publish: &impl Fn(Update)) -> bool {
-        use std::hash::{DefaultHasher, Hasher};
-        let mut hash = DefaultHasher::new();
-        hash.write(bytes);
-        let id = hash.finish();
-        if self.cover_hash == Some(id) {
-            return true;
+    fn complete(&mut self, job: u64, image: Option<artwork::Image>, publish: &impl Fn(Update)) {
+        if self.pending != Some(job) {
+            return;
         }
-        let Some(art) = cover::decode(bytes) else {
-            return false;
-        };
-        self.cover_hash = Some(id);
-        publish(Update::Art(art));
-        true
+        self.pending = None;
+        match image {
+            None => {
+                self.missing(publish);
+                return;
+            }
+            Some(artwork::Image::New(hash, art)) => {
+                self.cover_hash = Some(hash);
+                publish(Update::Art(art));
+            }
+            Some(artwork::Image::Same) => {}
+        }
+        self.retry = None;
+        self.attempts = 0;
     }
 
     fn missing(&mut self, publish: &impl Fn(Update)) {

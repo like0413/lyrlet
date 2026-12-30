@@ -851,3 +851,17 @@ fn cover_cost() {
     }
     println!("800px jpeg {:?}/cover", start.elapsed() / 15);
 }
+
+#[test]
+fn tall_locked_panel_keeps_text_inside_bounds() {
+    let mut panel = Panel {
+        height: 144.,
+        width: PanelWidth::clamped(190),
+        ..Default::default()
+    };
+    panel.locks.position = true;
+    panel.apply(Update::Track("test".repeat(15), "artist".into()));
+    assert!(panel.text_width() > 0.);
+    let mut target = Surface::new(panel.height, 1.).unwrap();
+    target.render(&mut Context::new(Theme::dark()), &mut panel, false);
+}

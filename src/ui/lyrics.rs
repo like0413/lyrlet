@@ -301,21 +301,71 @@ impl Row {
             frame.text(font, (0., baseline / scale), text, WHITE, frame.bounds());
             width = (frame.measure(font, text) * scale).ceil() as usize;
             if let Some(l) = line {
-                ends.extend(
-                    l.words
-                        .iter()
-                        .map(|w| frame.measure(font, &text[..w.end_byte]) * scale),
-                );
+                if l.words.len() <= 64 {
+                    ends.extend(
+                        l.words
+                            .iter()
+                            .map(|w| frame.measure(font, &text[..w.end_byte]) * scale),
+                    );
+                } else {
+                    // 特长逐字行按片段累加，按整行实测宽度校正字距。
+                    let mut start = 0;
+                    let mut advance = 0.;
+                    for word in &l.words {
+                        advance += frame.measure(font, &text[start..word.end_byte]) * scale;
+                        start = word.end_byte;
+                        ends.push(advance);
+                    }
+                    advance += frame.measure(font, &text[start..]) * scale;
+                    if advance > 0. {
+                        for end in &mut ends {
+                            *end *= width as f32 / advance;
+                        }
+                    }
+                }
             }
         });
         if !drawn {
             return None;
         }
-        let image = renderer.snapshot()?;
-        let width = width.clamp(1, image.width as usize);
-        let mut pixels = Vec::with_capacity(width * image.height as usize);
-        for row in image.pixels.chunks_exact(image.width as usize) {
-            pixels.extend(row[..width].iter().map(|p| *p as u8));
+        // 画布按块复用，只留下单通道遮罩，每行最多 4 MiB。
+        let height = renderer.snapshot()?.height as usize;
+        let width = width.max(1).min((4 * 1024 * 1024) / height.max(1));
+        let mut pixels = vec![0; width * height];
+        let mut offset = 0;
+        while offset < width {
+            if offset != 0
+                && !renderer.draw(|frame| {
+                    let m = frame.metrics(font);
+                    let baseline =
+                        ((m.ascent + m.descent + m.cap_height) * 0.5 + TITLE_TOP) * scale;
+                    frame.text(
+                        font,
+                        (-(offset as f32) / scale, baseline.round() / scale),
+                        text,
+                        WHITE,
+                        frame.bounds(),
+                    );
+                })
+            {
+                return None;
+            }
+            let image = renderer.snapshot()?;
+            let stride = image.width as usize;
+            if stride == 0 {
+                return None;
+            }
+            let count = stride.min(width - offset);
+            for (src, dst) in image
+                .pixels
+                .chunks_exact(stride)
+                .zip(pixels.chunks_exact_mut(width))
+            {
+                for (out, pixel) in dst[offset..offset + count].iter_mut().zip(src) {
+                    *out = *pixel as u8;
+                }
+            }
+            offset += count;
         }
         Some(Self {
             pixels,

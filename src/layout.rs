@@ -567,6 +567,26 @@ impl Monitor {
         });
     }
 
+    fn taskbar_bounds(&self) -> windows::core::Result<(RECT, POINT, i32)> {
+        let mut bar = RECT::default();
+        let mut origin = POINT::default();
+        let mut r = RECT::default();
+        unsafe {
+            GetClientRect(self.bar, &mut bar)?;
+            ClientToScreen(self.bar, &mut origin).ok()?;
+            let tray = if let Ok(notify) =
+                FindWindowExW(Some(self.bar), None, w!("TrayNotifyWnd"), None)
+                && GetWindowRect(notify, &mut r).is_ok()
+                && r.right > r.left
+            {
+                (r.left - origin.x).clamp(0, bar.right)
+            } else {
+                bar.right
+            };
+            Ok((bar, origin, tray))
+        }
+    }
+
     pub fn dock(
         &mut self,
         hwnd: HWND,
@@ -574,6 +594,13 @@ impl Monitor {
         drag: Drag,
         scale: f32,
     ) -> windows::core::Result<()> {
+        let mut drag = drag;
+        drag.origin.width = drag.width.pixels(scale);
+        let (bar, _, tray) = self.taskbar_bounds()?;
+        self.bounds.bar = bar.right;
+        self.bounds.tray = tray;
+        // 释放后由 update 异步取得最新按钮，不用悬浮前的遮挡位置否决落点。
+        self.bounds.occupied.clear();
         let span = (self.bounds.tray - drag.origin.width).max(0);
         let snap = (SNAP * scale).round() as i32;
         self.bounds.position = if x <= snap {
@@ -648,32 +675,15 @@ impl Monitor {
             }
             self.buttons = Some(buttons::Buttons::new(self.bar));
         }
-        let mut bar = RECT::default();
+        let (bar, origin, tray) = self.taskbar_bounds()?;
         let mut panel = RECT::default();
-        let mut origin = POINT::default();
-        // SAFETY: 句柄由当前窗口持有，坐标统一转换为任务栏客户区物理像素。
         unsafe {
-            GetClientRect(self.bar, &mut bar)?;
             GetClientRect(hwnd, &mut panel)?;
-            ClientToScreen(self.bar, &mut origin).ok()?;
         }
         if bar.right < panel.right {
             return Ok(false);
         }
         let position = layout.position.resolve();
-        let mut tray = bar.right;
-        {
-            let mut r = RECT::default();
-            // SAFETY: 只查询当前主任务栏下的通知区域。
-            unsafe {
-                if let Ok(notify) = FindWindowExW(Some(self.bar), None, w!("TrayNotifyWnd"), None)
-                    && GetWindowRect(notify, &mut r).is_ok()
-                    && r.right > r.left
-                {
-                    tray = (r.left - origin.x).clamp(0, bar.right);
-                }
-            }
-        }
         let occupied = if let Some(buttons) = &mut self.buttons {
             let Some(rects) = buttons.read(refresh) else {
                 return Ok(false);

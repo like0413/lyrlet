@@ -1,29 +1,60 @@
 //! 捕获任务栏面板下方的真实屏幕内容，生成“背景模糊”使用的磨砂底图。
 //!
-//! 面板是任务栏的子窗口，DWM 的亚克力策略不会作用于子窗口。这里在捕获前短暂
-//! 隐藏面板，仅对面板覆盖的屏幕区域做模糊和压暗，再作为静态底图继续按需重绘。
+//! 使用普通屏幕复制，不主动隐藏分层窗口或阻塞 UI 等待合成。
 
 use image::{RgbaImage, imageops};
 use windows::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
-    UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN},
+    UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    },
 };
 
 const TINT: [u32; 3] = [0x0b, 0x12, 0x20];
 const TINT_ALPHA: u32 = 133;
 
+fn bounds(rect: RECT, screen: RECT, pad: i32) -> Option<RECT> {
+    if rect.left < screen.left
+        || rect.top < screen.top
+        || rect.right > screen.right
+        || rect.bottom > screen.bottom
+        || rect.left >= rect.right
+        || rect.top >= rect.bottom
+        || pad < 0
+    {
+        return None;
+    }
+    Some(RECT {
+        left: rect.left.saturating_sub(pad).max(screen.left),
+        top: rect.top.saturating_sub(pad).max(screen.top),
+        right: rect.right.saturating_add(pad).min(screen.right),
+        bottom: rect.bottom.saturating_add(pad).min(screen.bottom),
+    })
+}
+
 /// 捕获 `rect` 屏幕区域并向外多取 `pad` 像素，避免模糊采样在面板边缘变暗。
 /// 返回与 `rect` 等大的不透明 RGBA 像素。
 pub(super) fn capture(rect: RECT, pad: i32, scale: f32) -> Option<RgbaImage> {
+    let screen = unsafe {
+        let left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        RECT {
+            left,
+            top,
+            right: left + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            bottom: top + GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        }
+    };
+    let RECT {
+        left,
+        top,
+        right,
+        bottom,
+    } = bounds(rect, screen, pad)?;
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
-    let screen_width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-    let screen_height = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-    let left = (rect.left - pad).max(0);
-    let top = (rect.top - pad).max(0);
-    let right = (rect.right + pad).min(screen_width);
-    let bottom = (rect.bottom + pad).min(screen_height);
     let capture_width = right - left;
     let capture_height = bottom - top;
     if width <= 0 || height <= 0 || capture_width <= 0 || capture_height <= 0 {
@@ -62,9 +93,10 @@ pub(super) fn capture(rect: RECT, pad: i32, scale: f32) -> Option<RgbaImage> {
                 Some(screen),
                 left,
                 top,
-                SRCCOPY | CAPTUREBLT,
+                SRCCOPY,
             )
-            .is_ok();
+            .is_ok()
+            && GdiFlush().as_bool();
         if !screen.is_invalid() {
             ReleaseDC(None, screen);
         }

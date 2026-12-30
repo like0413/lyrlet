@@ -84,6 +84,21 @@ fn reads_thumbnail_across_multiple_chunks() -> Result<()> {
         stream.Seek(0)?;
         let reference = RandomAccessStreamReference::CreateFromStream(&stream)?;
         assert_eq!(read_bytes(reference.cast()?)?, bytes);
+        let stream = InMemoryRandomAccessStream::new()?;
+        let writer = DataWriter::CreateDataWriter(&stream)?;
+        writer.WriteBytes(include_bytes!("../../assets/tray.png"))?;
+        writer.StoreAsync()?.join()?;
+        writer.DetachStream()?;
+        stream.Seek(0)?;
+        let reference = RandomAccessStreamReference::CreateFromStream(&stream)?.cast()?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut worker = artwork::Worker::new(tx);
+        let job = worker.submit(&reference, None).unwrap();
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(5)),
+            Ok(Event::Artwork)
+        ));
+        assert!(matches!(worker.take(),Some((id,Some(artwork::Image::New(..)))) if id==job));
         Ok(())
     })();
     unsafe {
@@ -123,13 +138,20 @@ fn repeated_cover_is_skipped_until_cleared() {
             count.set(count.get() + 1)
         }
     };
-    assert!(track.accept_cover(art, &publish));
-    assert!(!track.accept_cover(&[], &publish));
-    assert!(track.accept_cover(art, &publish));
+    track.pending = Some(2);
+    track.complete(1, artwork::decode(art, None), &publish);
+    assert_eq!(count.get(), 0);
+    track.complete(2, artwork::decode(art, None), &publish);
+    assert!(artwork::decode(&[], None).is_none());
+    assert!(matches!(
+        artwork::decode(art, track.cover_hash),
+        Some(artwork::Image::Same)
+    ));
     assert_eq!(count.get(), 1);
     track.attempts = 3;
     track.missing(&publish);
-    assert!(track.accept_cover(art, &publish));
+    track.pending = Some(3);
+    track.complete(3, artwork::decode(art, track.cover_hash), &publish);
     assert_eq!(count.get(), 2);
 }
 
@@ -278,4 +300,80 @@ impl Playback {
             toggle: true,
         }
     }
+}
+
+#[test]
+fn queued_notifications_do_not_starve_artwork_retry() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let pending = Pending::default();
+    for _ in 0..1000 {
+        notify_once(&pending.timeline, &tx, Event::Timeline(1));
+    }
+    let mut reader = TrackReader {
+        retry: Some(Instant::now()),
+        ..Default::default()
+    };
+    assert!(matches!(reader.receive(&rx, 1), Some(Event::Track(1))));
+    assert!(matches!(rx.try_recv(), Ok(Event::Timeline(1))));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+#[ignore = "只读访问正在播放且提供封面的媒体会话"]
+fn desktop_artwork() -> Result<()> {
+    unsafe {
+        RoInitialize(RO_INIT_MULTITHREADED)?;
+    }
+    let result = (|| {
+        let manager = Manager::RequestAsync()?.join()?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let index = Arc::new(qq_lyrics::LyricsIndex::lazy());
+        let (session, player) =
+            supported_session(&manager, &index, &tx, &mut Vec::new(), None)?.expect("需要播放器");
+        let watch = Watch::new(session, player, 1, tx.clone())?;
+        let mut worker = artwork::Worker::new(tx);
+        let mut track = TrackReader::default();
+        let start = Instant::now();
+        let publish = |update| {
+            if matches!(update, Update::Lyrics(Some(_))) {
+                println!("lyrics {:?}", start.elapsed());
+            }
+        };
+        track.refresh(&watch, true, &publish, &mut worker);
+        println!("refresh {:?}", start.elapsed());
+        assert!(track.pending.is_some(), "播放器没有提供封面");
+        let deadline = start + Duration::from_secs(10);
+        while !matches!(
+            rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap(),
+            Event::Artwork
+        ) {}
+        let (id, image) = worker.take().unwrap();
+        track.complete(id, image, &publish);
+        assert!(track.cover_hash.is_some());
+        println!("artwork {:?}", start.elapsed());
+        Ok(())
+    })();
+    unsafe {
+        RoUninitialize();
+    }
+    result
+}
+
+#[test]
+fn initial_query_and_subscription_failures_schedule_recheck() {
+    let mut deadline = None;
+    let failure = windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL);
+    assert!(checked_selection::<Option<()>>(Err(failure), &mut deadline).is_none());
+    let (_, rx) = std::sync::mpsc::channel();
+    assert!(deadline.unwrap() > Instant::now());
+    assert!(matches!(
+        wait_for_session(&rx, Instant::now()),
+        Some(Event::Rebind)
+    ));
+    assert_eq!(
+        checked_selection::<Option<()>>(Ok(None), &mut deadline),
+        Some(None)
+    );
+    assert!(deadline.is_none());
 }

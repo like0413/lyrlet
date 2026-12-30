@@ -49,7 +49,7 @@ pub fn initialize() {
         .and_then(|key| preference(&key))
         .unwrap_or(true);
     if let Err(error) = apply(desired) {
-        eprintln!("无法应用开机自启设置: {error}");
+        crate::diagnostic("startup", format_args!("无法应用开机自启设置 {error}"));
     }
 }
 

@@ -5,7 +5,35 @@ use crate::{
     ui::{Panel, Surface},
 };
 use cpui::{Context, SubpixelOrder, TextAntialias, Theme};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU8, Ordering},
+    mpsc::{self, Sender},
+};
+
+#[derive(Default)]
+struct Updates(Mutex<Vec<Update>>);
+impl Updates {
+    fn push(&self, update: Update) -> bool {
+        use Update::*;
+        let mut queue = self.0.lock().unwrap();
+        let wake = queue.is_empty();
+        // 保留状态间的顺序，切歌时移除上一首的时间轴和歌词。
+        queue.retain(|old| {
+            !matches!(
+                (&update, old),
+                (Session(_), _)
+                    | (Track(..), Progress(_) | Lyrics(_))
+                    | (Art(_) | NoArt, Art(_) | NoArt)
+            ) && std::mem::discriminant(old) != std::mem::discriminant(&update)
+        });
+        queue.push(update);
+        wake
+    }
+    fn drain(&self) -> Vec<Update> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
 use windows::{
     Win32::{
         Foundation::*,
@@ -80,6 +108,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 
 struct Window {
     child: HWND,
+    bar_scale: f32,
+    logical_height: f32,
     height: i32,
     grab: POINT,
     float: Option<floating::Float>,
@@ -91,6 +121,7 @@ struct Window {
     frame_ms: Option<u32>,
     drag: Option<layout::Drag>,
     blur_capture: Option<[i32; 4]>,
+    blur_retry: Option<std::time::Instant>,
 }
 impl Drop for Window {
     fn drop(&mut self) {
@@ -141,6 +172,8 @@ impl Window {
             )?;
             let window = Self {
                 child: hwnd,
+                bar_scale: scale,
+                logical_height: panel.height,
                 height: rect.bottom,
                 grab: POINT::default(),
                 float: None,
@@ -152,6 +185,7 @@ impl Window {
                 frame_ms: None,
                 drag: None,
                 blur_capture: None,
+                blur_retry: None,
             };
             if GetAncestor(hwnd, GA_PARENT) != parent
                 || GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CHILD.0 == 0
@@ -191,20 +225,27 @@ impl Window {
             // SAFETY: 只查询当前子窗口的屏幕矩形。
             unsafe { GetWindowRect(self.hwnd, &mut rect)? };
             let key = [rect.left, rect.top, rect.right, rect.bottom];
-            if self.blur_capture != Some(key) {
-                self.blur_capture = Some(key);
-                if let Some(image) = self.capture_backdrop(rect) {
-                    let (w, h) = (image.width(), image.height());
-                    if let Some(bitmap) = cpui::Bitmap::from_rgba(w, h, image.into_raw()) {
-                        panel.set_blur_backdrop(Some(bitmap));
-                        if active && self.monitor.visible() {
-                            let _ = self.surface.render(ctx, panel, false);
-                        }
-                        region = None;
-                    }
+            if self.blur_capture != Some(key)
+                && self
+                    .blur_retry
+                    .is_none_or(|t| std::time::Instant::now() >= t)
+            {
+                let bitmap = backdrop::capture(rect, (24. * self.scale).round() as i32, self.scale)
+                    .and_then(|image| {
+                        cpui::Bitmap::from_rgba(image.width(), image.height(), image.into_raw())
+                    });
+                self.blur_capture = bitmap.as_ref().map(|_| key);
+                self.blur_retry = bitmap
+                    .is_none()
+                    .then(|| std::time::Instant::now() + std::time::Duration::from_secs(1));
+                panel.set_blur_backdrop(bitmap);
+                if active && self.monitor.visible() {
+                    let _ = self.surface.render(ctx, panel, false);
                 }
+                region = None;
             }
         } else if !blur {
+            self.blur_retry = None;
             self.blur_capture = None;
         }
         let visible = active && self.monitor.visible();
@@ -248,25 +289,6 @@ impl Window {
             }
         }
         Ok(())
-    }
-
-    fn capture_backdrop(&self, rect: RECT) -> Option<image::RgbaImage> {
-        let visible = unsafe { IsWindowVisible(self.hwnd).as_bool() };
-        if visible {
-            // 暂时隐藏自身，确保捕获到的是面板下方真实的桌面和任务栏。
-            unsafe {
-                let _ = ShowWindow(self.hwnd, SW_HIDE);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(32));
-        }
-        let pad = (24. * self.scale).round() as i32;
-        let image = backdrop::capture(rect, pad, self.scale);
-        if image.is_none() && visible {
-            unsafe {
-                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-            }
-        }
-        image
     }
 
     fn present(&mut self, dirty: Option<RECT>) -> Result<()> {
@@ -381,7 +403,7 @@ impl Window {
                         self.float_to(
                             POINT { x, y },
                             POINT { x, y },
-                            panel.width.pixels(self.scale),
+                            panel.width,
                             floating::Placement::Released,
                         )?;
                     } else if drag.moving() {
@@ -401,7 +423,7 @@ impl Window {
             let released = msg.message == WM_LBUTTONUP;
             let mut changed = if drag.moving() {
                 panel.moving = !released;
-                self.move_panel(drag, msg.pt, panel.width.pixels(self.scale), released)?
+                self.move_panel(drag, msg.pt, panel.width, released)?
             } else if let Some(f) = &self.float {
                 let (x, width) = drag.resize_float(msg.pt.x, self.scale);
                 let y = f.position.1;
@@ -409,7 +431,7 @@ impl Window {
                 self.float_to(
                     POINT { x, y },
                     msg.pt,
-                    width.pixels(self.scale),
+                    width,
                     floating::Placement::drag(released),
                 )?;
                 true
@@ -485,18 +507,26 @@ impl Window {
 fn initialize() -> Result<(HINSTANCE, u32)> {
     // SAFETY: 在创建窗口之前设置 DPI，并建立接收工作线程通知的消息队列。
     let (instance, thread) = unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
-        let class = WNDCLASSW {
-            hInstance: instance,
-            lpszClassName: CLASS,
-            lpfnWndProc: Some(procedure),
-            hCursor: LoadCursorW(None, IDC_ARROW)?,
-            ..Default::default()
-        };
-        if RegisterClassW(&class) == 0 {
-            return Err(Error::from_thread().into());
-        }
+        // 进程级初始化只做一次，每个 UI 线程仍需建立自己的消息队列。
+        static REGISTERED: std::sync::OnceLock<windows::core::Result<()>> =
+            std::sync::OnceLock::new();
+        REGISTERED
+            .get_or_init(|| {
+                SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
+                let class = WNDCLASSW {
+                    hInstance: instance,
+                    lpszClassName: CLASS,
+                    lpfnWndProc: Some(procedure),
+                    hCursor: LoadCursorW(None, IDC_ARROW)?,
+                    ..Default::default()
+                };
+                if RegisterClassW(&class) == 0 {
+                    return Err(Error::from_thread());
+                }
+                Ok(())
+            })
+            .clone()?;
         let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE);
         (instance, GetCurrentThreadId())
     };
@@ -514,12 +544,13 @@ pub fn run(single: cpui_desktop::SingleInstance) -> Result<()> {
     });
     let mut desktop = Desktop::new(single, wake)?;
     let (tx, rx) = mpsc::channel();
-    let (updates, queue) = mpsc::channel();
+    let queue = Arc::new(Updates::default());
+    let updates = queue.clone();
     let sender = tx.clone();
     let lyrics_enabled = !desktop.layout.lyrics_hidden;
     let worker = std::thread::spawn(move || {
         let result = media::run(lyrics_enabled, sender, rx, |update| {
-            if updates.send(update).is_ok() {
+            if updates.push(update) {
                 // SAFETY: UI 消息只携带常量，数据通过通道传递。
                 unsafe {
                     let _ = PostThreadMessageW(thread, WAKE, WPARAM(0), LPARAM(0));
@@ -535,6 +566,14 @@ pub fn run(single: cpui_desktop::SingleInstance) -> Result<()> {
     });
     let result = pump(instance, &tx, queue, &mut desktop);
     let _ = tx.send(Event::Stop);
+    // 播放器的 WinRT 调用可能长时间无响应，退出时只等待有限时间。
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while !worker.is_finished() {
+        if std::time::Instant::now() >= until {
+            return result;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     worker.join().map_err(|_| "媒体线程异常退出")??;
     result
 }
@@ -608,7 +647,7 @@ fn panel_context(light: bool) -> Context {
 fn pump(
     instance: HINSTANCE,
     tx: &Sender<Event>,
-    queue: Receiver<Update>,
+    queue: Arc<Updates>,
     desktop: &mut Desktop,
 ) -> Result<()> {
     let mut panel = Panel::default();
@@ -621,12 +660,35 @@ fn pump(
     let mut pressed_session = None;
     let mut right_pressed = None;
     let mut lyrics_hidden = desktop.layout.lyrics_hidden;
+    let mut slider = Arc::new(AtomicU8::new(u8::MAX));
     let mut accept_volume = false;
     let mut timer = 0;
     let mut msg = MSG {
         message: REMOUNT,
         ..Default::default()
     };
+    // Explorer 在挂载、拖动或绘制途中重启时，保留媒体会话并延迟重建窗口。
+    macro_rules! window_op {
+        ($expr:expr) => {
+            match $expr {
+                Ok(value) => value,
+                Err(error) => {
+                    eprintln!("面板操作失败，稍后重新挂载 {error}");
+                    if timer == 0 {
+                        timer = unsafe { SetTimer(None, 0, 1500, None) };
+                        if timer == 0 {
+                            return Err(Error::from_thread().into());
+                        }
+                    }
+                    msg = MSG {
+                        message: REMOUNT,
+                        ..Default::default()
+                    };
+                    continue;
+                }
+            }
+        };
+    }
     loop {
         let mut dirty = false;
         let mut refresh = false;
@@ -656,14 +718,14 @@ fn pump(
                     }
                 }
                 ctx.input.pointer = None;
-                w.advance_slide()?;
+                window_op!(w.advance_slide());
             }
         } else if msg.message == WM_TIMER
             && msg.wParam.0 == floating::SLIDE
             && let Some(w) = &mut window
             && w.hwnd == msg.hwnd
         {
-            w.advance_slide()?;
+            window_op!(w.advance_slide());
         } else if msg.message == layout::CHANGED
             || window
                 .as_ref()
@@ -748,6 +810,7 @@ fn pump(
             let dragging = w.drag;
             if start || panel.sliding() {
                 if start {
+                    slider = Arc::new(AtomicU8::new(u8::MAX));
                     dirty = true;
                     ctx.input.pointer = None;
                     pressed_session = None;
@@ -764,7 +827,9 @@ fn pump(
                         if let Some(percent) = panel.slide(x, !released)
                             && let Some(id) = panel.session
                         {
-                            tx.send(Event::Volume(id, VolumeInput::Set(percent)))?;
+                            if slider.swap(percent, Ordering::AcqRel) == u8::MAX {
+                                tx.send(Event::Slider(id, slider.clone()))?;
+                            }
                             dirty = true;
                         }
                         if released {
@@ -793,7 +858,7 @@ fn pump(
                 }
                 let dismiss = (msg.message == MOUSE_LEAVE || msg.message == WM_LBUTTONDOWN)
                     && panel.dismiss_volume();
-                dirty = w.pointer(&msg, &mut ctx, &mut panel)? || dismiss;
+                dirty = window_op!(w.pointer(&msg, &mut ctx, &mut panel)) || dismiss;
                 if msg.message == WM_LBUTTONDOWN {
                     pressed_session = if dismiss || w.drag.is_some() {
                         None
@@ -843,7 +908,7 @@ fn pump(
             }
         }
         let mut progress_changed = false;
-        for update in queue.try_iter() {
+        for update in queue.drain() {
             if matches!(update, Update::Volume { .. }) && !accept_volume {
                 continue;
             }
@@ -876,14 +941,19 @@ fn pump(
             right_pressed = None;
             accept_volume = false;
             panel.moving = false;
+            panel.resizing = false;
+            panel.clicked = None;
         }
         // 隐藏期间仍会收到新封面，保留当前图即可。
         if window.is_none() {
             panel.release_render_cache();
         }
-        if active && window.is_none() && (timer == 0 || retry || remount) {
+        if active && window.is_none() && (timer == 0 || retry) {
             panel.width = desktop.layout.width;
-            window = Window::attach(instance, &mut panel)?;
+            window = Window::attach(instance, &mut panel).unwrap_or_else(|error| {
+                eprintln!("任务栏挂载失败 {error}");
+                None
+            });
             refresh = true;
             dirty = true;
             region = None;
@@ -905,14 +975,11 @@ fn pump(
             && w.drag.is_none()
         {
             if w.float.is_some() != desktop.layout.floating.is_some() {
-                w.restore_host(desktop.layout, panel.width.pixels(w.scale))?;
+                window_op!(w.restore_host(desktop.layout, panel.width));
                 dirty = true;
             }
             if w.float.is_none() {
-                match w.monitor.update(w.hwnd, desktop.layout, refresh) {
-                    Ok(changed) => dirty |= changed,
-                    Err(error) => eprintln!("面板布局更新失败: {error}"),
-                }
+                dirty |= window_op!(w.monitor.update(w.hwnd, desktop.layout, refresh));
             }
         }
         if progress_changed
@@ -920,10 +987,10 @@ fn pump(
             && desktop.enabled
             && let Some(w) = &mut window
         {
-            w.progress(&panel)?;
+            window_op!(w.progress(&panel));
         }
         if dirty && let Some(w) = &mut window {
-            w.render(&mut ctx, &mut panel, region, desktop.enabled)?;
+            window_op!(w.render(&mut ctx, &mut panel, region, desktop.enabled));
             // 鼠标按下到松开之间可能切换播放器，避免误控新会话。
             if let (Some(id), Some(action)) = (pressed_session, panel.clicked.take())
                 && panel.session == Some(id)

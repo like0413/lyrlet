@@ -714,3 +714,17 @@ fn lyric_scroll_cost() {
         }
     }
 }
+
+#[test]
+fn long_line_has_visible_tail_beyond_canvas() {
+    let mut renderer = Renderer::offscreen(2048., 20., 1., Color::hex(0))
+        .unwrap()
+        .with_threads(1);
+    let row = Row::new(&mut renderer, &"W".repeat(330), None, 1.).unwrap();
+    assert!(row.width > 2048);
+    assert!(
+        row.pixels
+            .chunks_exact(row.width)
+            .any(|r| r[row.width - 10..].iter().any(|&v| v != 0))
+    );
+}

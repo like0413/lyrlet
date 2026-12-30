@@ -38,6 +38,15 @@ fn floating_smoke() -> Result<()> {
     let mut panel = Panel::default();
     panel.apply(Update::Session(Some(1)));
     let mut w = Window::attach(instance, &mut panel)?.unwrap();
+    let original = w.height;
+    for scale in [1., 1.5, 2., w.bar_scale] {
+        w.rescale(scale)?;
+        w.surface
+            .render(&mut panel_context(false), &mut panel, false);
+        assert_eq!(w.surface.snapshot().height as i32, w.height);
+        assert_eq!(w.surface.snapshot().width as i32, panel.width.pixels(scale));
+    }
+    assert_eq!(w.height, original);
     let layout = layout::Layout::default();
     w.monitor.update(w.hwnd, layout, true)?;
     let mut ctx = panel_context(false);
@@ -91,7 +100,7 @@ fn floating_smoke() -> Result<()> {
     saved.floating = Some(w.float.as_ref().unwrap().position);
     drop(w);
     let mut w = Window::attach(instance, &mut panel)?.unwrap();
-    w.restore_host(saved, panel.width.pixels(w.scale))?;
+    w.restore_host(saved, panel.width)?;
     w.render(&mut ctx, &mut panel, None, true)?;
     msg.hwnd = w.hwnd;
     assert_eq!(Some(w.float.as_ref().unwrap().position), saved.floating);

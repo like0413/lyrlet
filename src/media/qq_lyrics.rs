@@ -1,7 +1,7 @@
 //! 读取 QQ 音乐本地歌词缓存中的加密 QRC，并转换为面板使用的逐字歌词。
 //!
 //! QQ 音乐把缓存根目录保存在当前用户的 `LogConfig` 注册表项和
-//! `WebkitCachePath.ini` 中。程序启动时按当前配置扫描一次目录并建立内存索引，
+//! `WebkitCachePath.ini` 中。首次请求歌词时按当前配置扫描一次目录并建立内存索引，
 //! 之后切歌只查询索引并读取命中的文件，不重复解析目录。
 
 use crate::lyrics::{Line, Sheet, Word, duration_matches};
@@ -77,11 +77,19 @@ struct IndexedLyrics {
 }
 
 impl LyricsIndex {
-    /// 程序启动时按 QQ 音乐当前配置扫描缓存目录并建立索引。
+    pub fn lazy() -> Self {
+        Self {
+            use_user_config: true,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
     pub fn scan() -> Self {
         Self::build(cache_roots(), true)
     }
 
+    #[cfg(test)]
     fn build(roots: Vec<PathBuf>, use_user_config: bool) -> Self {
         Self {
             state: Mutex::new(IndexState::build(roots)),
@@ -196,6 +204,7 @@ impl IndexState {
                 }
             }
         }
+        entries.sort_unstable_by(|a, b| a.title.cmp(&b.title));
         let fingerprint = directory_fingerprint(&roots, &directories);
         Self {
             roots,
@@ -222,9 +231,20 @@ impl IndexState {
         }
         let album = (!album.trim().is_empty()).then(|| QueryText::new(album));
         let mut best: Option<(u64, SystemTime, &IndexedLyrics)> = None;
-        for file in &self.entries {
-            if !title.matches(&file.title)
-                || artist != file.artist
+        let mut keys = [&title.plain, &title.safe, &title.safe_trimmed];
+        keys.sort_unstable();
+        let matches = keys
+            .iter()
+            .enumerate()
+            .filter(|(i, k)| *i == 0 || **k != keys[*i - 1])
+            .flat_map(|(_, key)| {
+                let start = self.entries.partition_point(|f| f.title < **key);
+                self.entries[start..]
+                    .iter()
+                    .take_while(move |f| f.title == **key)
+            });
+        for file in matches {
+            if artist != file.artist
                 || album
                     .as_ref()
                     .is_some_and(|album| !album.matches(&file.album))
@@ -758,7 +778,9 @@ fn parse_qrc_lines(plaintext: &str) -> Vec<RawLine> {
 }
 
 fn parse_lrc(plaintext: &str, duration_ms: u64) -> Result<Sheet, QrcError> {
-    let mut entries: Vec<(u64, String)> = Vec::new();
+    const MAX_ENTRIES: usize = 32768;
+    const MAX_TEXT: usize = 4 * 1024 * 1024;
+    let mut entries: Vec<(u64, &str)> = Vec::new();
     let mut offset = 0_i64;
     for line in plaintext.lines() {
         let line = line.trim();
@@ -779,6 +801,9 @@ fn parse_lrc(plaintext: &str, duration_ms: u64) -> Result<Sheet, QrcError> {
             let Some(start) = lrc_timestamp(&after[..end]) else {
                 break;
             };
+            if starts.len() >= MAX_ENTRIES {
+                return Err(QrcError::TooLarge);
+            }
             starts.push(start);
             rest = &after[end + 1..];
         }
@@ -790,36 +815,49 @@ fn parse_lrc(plaintext: &str, duration_ms: u64) -> Result<Sheet, QrcError> {
             continue;
         }
         for start in starts {
-            let Ok(start) = u64::try_from(start - offset) else {
+            let Some(start) = start
+                .checked_sub(offset)
+                .and_then(|v| u64::try_from(v).ok())
+            else {
                 continue;
             };
             if start >= duration_ms {
                 continue;
             }
-            entries.push((start, text.to_owned()));
+            if entries.len() >= MAX_ENTRIES {
+                return Err(QrcError::TooLarge);
+            }
+            entries.push((start, text));
         }
     }
     if entries.is_empty() {
         return Err(QrcError::NoLyrics);
     }
     entries.sort_by_key(|(start, _)| *start);
-    let mut lines = Vec::with_capacity(entries.len());
-    for index in 0..entries.len() {
-        let (start, ref text) = entries[index];
-        let end = entries[index + 1..]
-            .iter()
-            .find_map(|(next, _)| (*next > start).then_some(*next))
-            .unwrap_or(duration_ms);
-        if end <= start {
-            continue;
+    // 同一时间可以有译文。只去掉完全重复的文本，并给整组共用下一时间点。
+    let mut lines = Vec::new();
+    let mut total = 0;
+    let mut seen = std::collections::HashSet::new();
+    let mut groups = entries.chunk_by(|a, b| a.0 == b.0).peekable();
+    while let Some(group) = groups.next() {
+        let end = groups.peek().map_or(duration_ms, |next| next[0].0);
+        seen.clear();
+        for &(start, text) in group {
+            if !seen.insert(text) {
+                continue;
+            }
+            total += text.len();
+            if total > MAX_TEXT {
+                return Err(QrcError::TooLarge);
+            }
+            lines.push(Line {
+                start,
+                end,
+                text: text.to_owned(),
+                translation: None,
+                words: Vec::new(),
+            });
         }
-        lines.push(Line {
-            start,
-            end,
-            text: text.clone(),
-            translation: None,
-            words: Vec::new(),
-        });
     }
     if lines.is_empty() {
         return Err(QrcError::NoLyrics);

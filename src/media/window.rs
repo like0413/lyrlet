@@ -10,7 +10,8 @@ use windows::{
         UI::{
             Accessibility::{
                 CUIAutomation, IUIAutomation, IUIAutomationInvokePattern, TreeScope_Descendants,
-                UIA_AutomationIdPropertyId, UIA_InvokePatternId,
+                UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId, UIA_ClassNamePropertyId,
+                UIA_ControlTypePropertyId, UIA_InvokePatternId,
             },
             WindowsAndMessaging::*,
         },
@@ -69,6 +70,10 @@ impl PlayerProcess {
         true
     }
 
+    pub(super) fn has_handle(&self) -> bool {
+        self.handle.is_some()
+    }
+
     pub(super) fn running(&mut self) -> bool {
         if let Some(handle) = &self.handle {
             return unsafe { WaitForSingleObject(**handle, 0) } == WAIT_TIMEOUT;
@@ -96,9 +101,21 @@ impl Toggle {
                 .map(|(_, cmd)| cmd);
             let (command, next) = action(visible, minimized, in_front, restore);
             // 汽水收进托盘时暂停渲染。让客户端处理托盘点击，避免再次启动应用。
-            if !visible && matches!(kind, Kind::Soda) && invoke_soda_tray().unwrap_or(false) {
-                self.restore = next.map(|cmd| (player, cmd));
-                return;
+            if !visible && matches!(kind, Kind::Soda) {
+                match invoke_soda_tray() {
+                    Ok(false) => crate::diagnostic(
+                        "soda",
+                        format_args!("未找到汽水音乐托盘图标，尝试恢复现有窗口"),
+                    ),
+                    Err(error) => crate::diagnostic(
+                        "soda",
+                        format_args!("托盘调用失败 {error}，尝试恢复现有窗口"),
+                    ),
+                    Ok(true) => {
+                        self.restore = next.map(|cmd| (player, cmd));
+                        return;
+                    }
+                }
             }
             if !ShowWindowAsync(hwnd, command).as_bool() {
                 return;
@@ -134,21 +151,40 @@ fn invoke_soda_tray() -> windows::core::Result<bool> {
     unsafe {
         let automation: IUIAutomation =
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
-        let condition = automation.CreatePropertyCondition(
+        let by_id = automation.CreatePropertyCondition(
             UIA_AutomationIdPropertyId,
             &VARIANT::from("NotifyItemIcon"),
         )?;
-        for class in [
-            w!("Shell_TrayWnd"),
-            w!("TopLevelWindowForOverflowXamlIsland"),
-            w!("NotifyIconOverflowWindow"),
+        let by_class = automation.CreatePropertyCondition(
+            UIA_ClassNamePropertyId,
+            &VARIANT::from("SystemTray.NormalButton"),
+        )?;
+        let modern = automation.CreateOrCondition(&by_id, &by_class)?;
+        let button = automation.CreatePropertyCondition(
+            UIA_ControlTypePropertyId,
+            &VARIANT::from(UIA_ButtonControlTypeId.0),
+        )?;
+        let bar = FindWindowW(w!("Shell_TrayWnd"), None).ok();
+        let notification =
+            bar.and_then(|hwnd| FindWindowExW(Some(hwnd), None, w!("TrayNotifyWnd"), None).ok());
+        // 旧版图标没有 AutomationId。只在通知区和溢出窗口中按按钮名称匹配。
+        for (hwnd, condition) in [
+            (bar, &modern),
+            (
+                FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), None).ok(),
+                &modern,
+            ),
+            (notification, &button),
+            (
+                FindWindowW(w!("NotifyIconOverflowWindow"), None).ok(),
+                &button,
+            ),
         ] {
-            let Ok(root) =
-                FindWindowW(class, None).and_then(|hwnd| automation.ElementFromHandle(hwnd))
-            else {
+            let Some(hwnd) = hwnd else { continue };
+            let Ok(root) = automation.ElementFromHandle(hwnd) else {
                 continue;
             };
-            let Ok(icons) = root.FindAll(TreeScope_Descendants, &condition) else {
+            let Ok(icons) = root.FindAll(TreeScope_Descendants, condition) else {
                 continue;
             };
             for i in 0..icons.Length()? {
@@ -159,8 +195,11 @@ fn invoke_soda_tray() -> windows::core::Result<bool> {
                     .CurrentName()
                     .is_ok_and(|name| soda_icon(&name.to_string()))
                 {
-                    let invoke: IUIAutomationInvokePattern =
-                        icon.GetCurrentPatternAs(UIA_InvokePatternId)?;
+                    let Ok(invoke) =
+                        icon.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                    else {
+                        continue;
+                    };
                     invoke.Invoke()?;
                     return Ok(true);
                 }

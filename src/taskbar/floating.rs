@@ -145,7 +145,26 @@ impl Window {
     }
 
     // 保留原任务栏子窗口，切换时不用跨进程修改父窗口和 DPI 上下文。
+    fn rescale(&mut self, scale: f32) -> Result<()> {
+        if scale == self.scale {
+            return Ok(());
+        }
+        let height = (self.logical_height * scale).round().max(1.) as i32;
+        let surface = Surface::new(height as f32 / scale, scale)?;
+        let layer = layer::Layer::new(layout::PanelWidth::MAX.pixels(scale), height)?;
+        self.surface = surface;
+        self.layer = layer;
+        self.height = height;
+        self.scale = scale;
+        self.blur_capture = None;
+        self.blur_retry = None;
+        Ok(())
+    }
+
     fn switch_host(&mut self, popup: bool) -> Result<()> {
+        if !popup {
+            self.rescale(self.bar_scale)?;
+        }
         let old = self.hwnd;
         unsafe {
             let next = if popup {
@@ -188,9 +207,25 @@ impl Window {
         &mut self,
         mut p: POINT,
         anchor: POINT,
-        width: i32,
+        logical_width: layout::PanelWidth,
         placement: Placement,
     ) -> Result<()> {
+        let monitor = unsafe { MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST) };
+        if placement != Placement::Dragging {
+            let (mut x, mut y) = (0, 0);
+            if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) }.is_ok()
+                && x > 0
+            {
+                let scale = x as f32 / 96.;
+                if placement == Placement::Released && scale != self.scale {
+                    let ratio = scale / self.scale;
+                    p.x = anchor.x - ((anchor.x - p.x) as f32 * ratio).round() as i32;
+                    p.y = anchor.y - ((anchor.y - p.y) as f32 * ratio).round() as i32;
+                }
+                self.rescale(scale)?;
+            }
+        }
+        let width = logical_width.pixels(self.scale);
         let size = SIZE {
             cx: width,
             cy: self.height,
@@ -202,11 +237,7 @@ impl Window {
                 ..Default::default()
             };
             unsafe {
-                GetMonitorInfoW(
-                    MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST),
-                    &mut info,
-                )
-                .ok()?;
+                GetMonitorInfoW(monitor, &mut info).ok()?;
             }
             (p, edge) = snap(p, size, info.rcWork, (10. * self.scale).round() as i32);
         }
@@ -247,7 +278,11 @@ impl Window {
         Ok(())
     }
 
-    pub(super) fn restore_host(&mut self, layout: layout::Layout, width: i32) -> Result<()> {
+    pub(super) fn restore_host(
+        &mut self,
+        layout: layout::Layout,
+        width: layout::PanelWidth,
+    ) -> Result<()> {
         if let Some((x, y)) = layout.floating {
             // 先记录主任务栏的可用宽度，供恢复悬浮后首次拖回使用。
             self.monitor.update(self.child, layout, true)?;
@@ -255,7 +290,7 @@ impl Window {
             self.float_to(
                 p,
                 POINT {
-                    x: x.saturating_add(width / 2),
+                    x: x.saturating_add(width.pixels(self.scale) / 2),
                     y: y.saturating_add(self.height / 2),
                 },
                 width,
@@ -271,7 +306,7 @@ impl Window {
         &mut self,
         drag: layout::Drag,
         pt: POINT,
-        width: i32,
+        width: layout::PanelWidth,
         released: bool,
     ) -> Result<bool> {
         let bar = self.monitor.bar_rect()?;
@@ -286,9 +321,10 @@ impl Window {
             return Ok(fresh || released);
         }
         if self.float.is_some() {
+            let grab = (self.grab.x as f32 * self.bar_scale / self.scale).round() as i32;
             self.switch_host(false)?;
             self.monitor
-                .dock(self.hwnd, p.x - bar.left, drag, self.scale)?;
+                .dock(self.hwnd, pt.x - grab - bar.left, drag, self.scale)?;
             return Ok(true);
         }
         self.monitor.drag_to(drag, pt.x, self.scale);
@@ -296,7 +332,8 @@ impl Window {
             self.monitor.end_move(self.hwnd, drag, self.scale)?;
         } else {
             let previous = self.monitor.clip();
-            self.monitor.place(self.hwnd, width, true)?;
+            self.monitor
+                .place(self.hwnd, width.pixels(self.scale), true)?;
             if previous != self.monitor.clip() && self.surface.snapshot().width > 0 {
                 self.present(None)?;
             }
