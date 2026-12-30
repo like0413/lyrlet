@@ -43,3 +43,11 @@ fn desktop_volume() -> Result<()> {
     }
     result
 }
+
+#[test]
+#[ignore = "需要 Windows 音频输出设备，会播放一次调音提示音"]
+fn desktop_volume_sound() {
+    assert!(play_volume_sound());
+    // 等待异步播放完成再退出测试进程。
+    std::thread::sleep(Duration::from_millis(500));
+}

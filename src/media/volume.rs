@@ -5,8 +5,22 @@ use windows::{
         Media::Audio::*,
         System::Com::{CLSCTX_ALL, CoCreateInstance},
     },
-    core::{Interface, Result},
+    core::{Interface, PCSTR, Result},
 };
+
+fn play_volume_sound() -> bool {
+    static DING: &[u8] = include_bytes!("../../assets/sound_ding.wav");
+    // SAFETY: SND_MEMORY 读取完整 WAV，静态数据在异步播放期间一直有效。
+    // 连续调节时跳过尚未播完的提示音，播放失败也不回退到系统默认音。
+    unsafe {
+        PlaySoundA(
+            PCSTR(DING.as_ptr()),
+            None,
+            SND_MEMORY | SND_ASYNC | SND_NOSTOP | SND_NODEFAULT | SND_SYSTEM,
+        )
+        .as_bool()
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Mixer {
@@ -54,11 +68,19 @@ impl Mixer {
         let volume: ISimpleAudioVolume = session.cast().ok()?;
         // SAFETY: 仅在媒体线程使用已核对进程的会话，保留用户的静音设置。
         unsafe {
-            let level = match input {
-                VolumeInput::Set(percent) => f32::from(percent.min(100)) / 100.,
-                VolumeInput::Wheel(_) => adjusted(volume.GetMasterVolume().ok()?, steps),
+            let (level, changed) = match input {
+                // 滑块只在百分比变化时发消息，无需再读一次音量。
+                VolumeInput::Set(percent) => (f32::from(percent.min(100)) / 100., true),
+                VolumeInput::Wheel(_) => {
+                    let previous = volume.GetMasterVolume().ok()?;
+                    let level = adjusted(previous, steps);
+                    (level, level != previous)
+                }
             };
-            volume.SetMasterVolume(level, std::ptr::null()).ok()?;
+            if changed {
+                volume.SetMasterVolume(level, std::ptr::null()).ok()?;
+                play_volume_sound();
+            }
             self.cached = Some((Instant::now(), session));
             if matches!(input, VolumeInput::Set(_)) {
                 return None;
