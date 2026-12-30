@@ -65,6 +65,8 @@ impl Layout {
             position: key.get_u32("positionLocked").unwrap_or(legacy) == 1,
             width: key.get_u32("widthLocked").unwrap_or(legacy) == 1,
         };
+        // 旧版未保存该项，沿用贴边自动隐藏。
+        layout.edge_auto_hide = key.get_u32("edgeAutoHide").unwrap_or(1) != 0;
         layout.lyrics_hidden = key.get_u32("lyricsHidden").unwrap_or(0) == 1;
         if let Ok(value) = key.get_string("progressPosition") {
             layout.progress_top = value != "bottom";
@@ -96,6 +98,7 @@ impl Layout {
                 .map(|(x, y)| format!("{x},{y}"))
                 .unwrap_or_default(),
         )?;
+        key.set_u32("edgeAutoHide", u32::from(self.edge_auto_hide))?;
         key.set_u32("lyricsHidden", u32::from(self.lyrics_hidden))?;
         key.set_u32("panelWidth", self.width.0)?;
         key.set_u32("positionLocked", u32::from(self.locks.position))?;
@@ -169,11 +172,13 @@ impl Layout {
                         menu.item(TrayItem::new(*id, *label).checked(self.background == *style))
                     }),
             )
+            .item(TrayItem::new("edge-auto-hide", "贴边自动隐藏").checked(self.edge_auto_hide))
             .item(TrayItem::new("lyrics", "显示歌词").checked(!self.lyrics_hidden))
     }
 
     pub fn select(&mut self, id: &str) {
         match id {
+            "edge-auto-hide" => self.edge_auto_hide = !self.edge_auto_hide,
             "lyrics" => self.lyrics_hidden = !self.lyrics_hidden,
             "lock-position" => self.locks.position = !self.locks.position,
             "lock-width" => self.locks.width = !self.locks.width,

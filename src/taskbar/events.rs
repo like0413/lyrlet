@@ -360,10 +360,7 @@ pub(super) fn pump(
             && let Some(w) = &mut window
             && w.drag.is_none()
         {
-            if w.float.is_some() != desktop.layout.floating.is_some() {
-                window_op!(w.restore_host(desktop.layout, panel.width));
-                dirty = true;
-            }
+            dirty |= window_op!(w.sync_host(desktop.layout, panel.width));
             if w.float.is_none() {
                 dirty |= window_op!(w.monitor.update(w.hwnd, desktop.layout, refresh));
             }

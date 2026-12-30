@@ -85,6 +85,7 @@ pub struct Layout {
     taskbar_first: bool,
     pub progress_top: bool,
     pub background: BackgroundStyle,
+    pub edge_auto_hide: bool,
     pub lyrics_hidden: bool,
     pub locks: DragLocks,
 }
@@ -98,6 +99,7 @@ impl Default for Layout {
             taskbar_first: false,
             progress_top: true,
             background: BackgroundStyle::default(),
+            edge_auto_hide: true,
             lyrics_hidden: false,
             locks: DragLocks::default(),
         }

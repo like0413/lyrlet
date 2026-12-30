@@ -258,7 +258,7 @@ impl Window {
             let _ = KillTimer(Some(self.hwnd), SLIDE);
         }
         // 播放器切换会话或 Explorer 重建窗口时，贴边面板直接恢复为细条。
-        let hidden = edge.is_some() && placement == Placement::Restore;
+        let hidden = self.edge_auto_hide && edge.is_some() && placement == Placement::Restore;
         self.float = Some(Float {
             position: (p.x, p.y),
             edge,
@@ -271,18 +271,25 @@ impl Window {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             }
-        } else if edge.is_some() {
+        } else if self.edge_auto_hide && edge.is_some() {
             watch_clicks(Some(self.hwnd));
             self.defer_hide();
         }
         Ok(())
     }
 
-    pub(super) fn restore_host(
+    pub(super) fn sync_host(
         &mut self,
         layout: layout::Layout,
         width: layout::PanelWidth,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        let changed = self.edge_auto_hide != layout.edge_auto_hide;
+        if changed {
+            self.set_edge_auto_hide(layout.edge_auto_hide);
+        }
+        if self.float.is_some() == layout.floating.is_some() {
+            return Ok(changed);
+        }
         if let Some((x, y)) = layout.floating {
             // 先记录主任务栏的可用宽度，供恢复悬浮后首次拖回使用。
             self.monitor.update(self.child, layout, true)?;
@@ -299,7 +306,7 @@ impl Window {
         } else if self.float.is_some() {
             self.switch_host(false)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn move_panel(
@@ -341,11 +348,33 @@ impl Window {
         Ok(released)
     }
 
+    fn set_edge_auto_hide(&mut self, enabled: bool) {
+        self.edge_auto_hide = enabled;
+        if !self.float.as_ref().is_some_and(|f| f.edge.is_some()) {
+            return;
+        }
+        if enabled {
+            watch_clicks(Some(self.hwnd));
+            self.defer_hide();
+        } else {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), HIDE);
+            }
+            if self.collapsed() {
+                // 已收起或正在收起时，从当前动画位置展开。
+                self.start_slide(false);
+            } else {
+                watch_clicks(None);
+            }
+        }
+    }
+
     pub(super) fn defer_hide(&self) {
-        if self
-            .float
-            .as_ref()
-            .is_some_and(|f| f.edge.is_some() && !f.hidden)
+        if self.edge_auto_hide
+            && self
+                .float
+                .as_ref()
+                .is_some_and(|f| f.edge.is_some() && !f.hidden)
         {
             unsafe {
                 SetTimer(Some(self.hwnd), HIDE, HIDE_DELAY_MS, None);
@@ -354,6 +383,10 @@ impl Window {
     }
 
     pub(super) fn hide_if_idle(&mut self) -> bool {
+        // 取消计时器后，队列中可能还有旧的计时器或外部点击消息。
+        if !self.edge_auto_hide {
+            return false;
+        }
         unsafe {
             let _ = KillTimer(Some(self.hwnd), HIDE);
             let mut pt = POINT::default();
@@ -382,7 +415,7 @@ impl Window {
             .as_ref()
             .map(|s| s.sample(f.hidden).0)
             .unwrap_or(if f.hidden { 0. } else { 1. });
-        watch_clicks((!hidden).then_some(self.hwnd));
+        watch_clicks((self.edge_auto_hide && !hidden).then_some(self.hwnd));
         f.hidden = hidden;
         f.slide = (unsafe { SetTimer(Some(self.hwnd), SLIDE, 15, None) } != 0).then(|| Slide {
             start: std::time::Instant::now(),

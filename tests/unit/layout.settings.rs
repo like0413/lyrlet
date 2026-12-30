@@ -17,12 +17,14 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
         taskbar_first: true,
         progress_top: true,
         background: BackgroundStyle::Blur,
+        edge_auto_hide: false,
         lyrics_hidden: true,
         locks: DragLocks {
             position: true,
             width: false,
         },
     };
+    assert!(Layout::read(&key).edge_auto_hide);
     key.set_u32("dragLocked", 1)?;
     assert_eq!(
         Layout::read(&key).locks,
@@ -46,6 +48,7 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
     key.set_string("position", "center")?;
     key.set_u32("panelWidth", u32::MAX)?;
     key.set_string("occlusion", "invalid")?;
+    key.set_u32("edgeAutoHide", 2)?;
     key.set_u32("lyricsHidden", 0)?;
     key.set_u32("positionLocked", 2)?;
     key.set_u32("widthLocked", 2)?;
@@ -66,6 +69,10 @@ fn menu_choices_are_independent() {
         assert_eq!(layout.position, p);
         assert!(!layout.taskbar_first);
     }
+    assert!(layout.edge_auto_hide);
+    layout.select("edge-auto-hide");
+    assert!(!layout.edge_auto_hide);
+    layout.select("edge-auto-hide");
     layout.select("lyrics");
     assert!(layout.lyrics_hidden);
     layout.select("lyrics");

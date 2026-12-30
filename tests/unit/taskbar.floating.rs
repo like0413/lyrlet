@@ -101,7 +101,15 @@ fn floating_smoke() -> Result<()> {
     saved.floating = Some(w.float.as_ref().unwrap().position);
     drop(w);
     let mut w = Window::attach(instance, &mut panel)?.unwrap();
-    w.restore_host(saved, panel.width)?;
+    saved.edge_auto_hide = false;
+    assert!(w.sync_host(saved, panel.width)?);
+    w.render(&mut ctx, &mut panel, None, true)?;
+    assert_eq!(w.float.as_ref().unwrap().edge, Some(Edge::Left));
+    assert!(!w.collapsed() && !w.hide_if_idle());
+    drop(w);
+    let mut w = Window::attach(instance, &mut panel)?.unwrap();
+    saved.edge_auto_hide = true;
+    w.sync_host(saved, panel.width)?;
     w.render(&mut ctx, &mut panel, None, true)?;
     msg.hwnd = w.hwnd;
     assert_eq!(Some(w.float.as_ref().unwrap().position), saved.floating);
@@ -130,6 +138,21 @@ fn floating_smoke() -> Result<()> {
         Ok(())
     };
     animate(&mut w)?;
+    assert!(w.hide_if_idle());
+    saved.edge_auto_hide = false;
+    assert!(w.sync_host(saved, panel.width)?);
+    w.render(&mut ctx, &mut panel, None, true)?;
+    animate(&mut w)?;
+    assert!(!w.collapsed());
+    msg.message = MOUSE_LEAVE;
+    w.pointer(&msg, &mut ctx, &mut panel)?;
+    assert!(!w.hide_if_idle());
+    panel.apply(Update::Track("保持展开".into(), "歌手".into()));
+    w.render(&mut ctx, &mut panel, None, true)?;
+    assert!(!w.collapsed());
+    assert_eq!(Some(w.float.as_ref().unwrap().position), saved.floating);
+    saved.edge_auto_hide = true;
+    assert!(w.sync_host(saved, panel.width)?);
     msg.message = MOUSE_LEAVE;
     w.pointer(&msg, &mut ctx, &mut panel)?;
     let start = std::time::Instant::now();
