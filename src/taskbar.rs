@@ -29,6 +29,7 @@ const MOUSE_LEAVE: u32 = 0x02a3;
 const CLASS: windows::core::PCWSTR = w!("LyrletPanel");
 
 mod backdrop;
+mod floating;
 mod layer;
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -78,6 +79,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 }
 
 struct Window {
+    child: HWND,
+    height: i32,
+    grab: POINT,
+    float: Option<floating::Float>,
     surface: Surface,
     layer: layer::Layer,
     monitor: layout::Monitor,
@@ -92,8 +97,11 @@ impl Drop for Window {
         // SAFETY: 只销毁本线程创建且仍有效的子窗口。
         unsafe {
             if IsWindow(Some(self.hwnd)).as_bool() {
-                self.monitor.stop_shell_events(self.hwnd);
+                self.monitor.stop_shell_events(self.child);
                 let _ = DestroyWindow(self.hwnd);
+            }
+            if self.child != self.hwnd && IsWindow(Some(self.child)).as_bool() {
+                let _ = DestroyWindow(self.child);
             }
         }
     }
@@ -132,6 +140,10 @@ impl Window {
                 None,
             )?;
             let window = Self {
+                child: hwnd,
+                height: rect.bottom,
+                grab: POINT::default(),
+                float: None,
                 surface,
                 layer,
                 monitor: layout::Monitor::new(parent),
@@ -157,6 +169,9 @@ impl Window {
         region: Option<cpui::Rect>,
         enabled: bool,
     ) -> Result<()> {
+        if self.collapsed() {
+            return Ok(());
+        }
         panel.resizing = self.drag.is_some_and(|d| !d.moving());
         panel.advance(std::time::Instant::now());
         let width = panel.width.pixels(self.scale);
@@ -261,12 +276,14 @@ impl Window {
             self.monitor.clip(),
             dirty,
             self.surface.is_transparent(),
+            self.slide_offset(),
         )?;
         Ok(())
     }
 
     fn progress(&mut self, panel: &Panel) -> Result<()> {
-        if self.monitor.visible()
+        if !self.collapsed()
+            && self.monitor.visible()
             && panel.session.is_some()
             && let Some([left, top, right, bottom]) = self.surface.progress(panel)
         {
@@ -293,6 +310,24 @@ impl Window {
     }
 
     fn pointer(&mut self, msg: &MSG, ctx: &mut Context, panel: &mut Panel) -> Result<bool> {
+        if matches!(msg.message, MOUSE_LEAVE | CAPTURE_LOST) {
+            self.defer_hide();
+        }
+        if self.collapsed() {
+            if msg.message != WM_MOUSEMOVE || unsafe { WindowFromPoint(msg.pt) } != self.hwnd {
+                return Ok(false);
+            }
+            self.start_slide(false);
+            self.track_leave();
+            ctx.input.pointer = None;
+            return Ok(true);
+        }
+        // 滑动时控件还未到达最终命中位置。
+        if self.slide_offset().is_some()
+            && matches!(msg.message, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP)
+        {
+            return Ok(false);
+        }
         let x = msg.lParam.0 as i16 as i32;
         let grip = if panel.showing_volume() {
             None
@@ -327,6 +362,10 @@ impl Window {
         {
             ctx.input.pointer = None;
             panel.moving = drag.moving();
+            self.grab = POINT {
+                x,
+                y: (msg.lParam.0 >> 16) as i16 as i32,
+            };
             self.drag = Some(drag);
             unsafe {
                 SetCapture(self.hwnd);
@@ -335,11 +374,19 @@ impl Window {
         }
         if msg.message == CAPTURE_LOST {
             if unsafe { GetCapture() } != self.hwnd {
-                if let Some(drag) = self.drag.take()
-                    && drag.moving()
-                {
+                if let Some(drag) = self.drag.take() {
                     panel.moving = false;
-                    self.monitor.end_move(self.hwnd, drag, self.scale)?;
+                    if let Some(f) = &self.float {
+                        let (x, y) = f.position;
+                        self.float_to(
+                            POINT { x, y },
+                            POINT { x, y },
+                            panel.width.pixels(self.scale),
+                            floating::Placement::Released,
+                        )?;
+                    } else if drag.moving() {
+                        self.monitor.end_move(self.hwnd, drag, self.scale)?;
+                    }
                     return Ok(true);
                 }
                 ctx.input.down = false;
@@ -351,24 +398,27 @@ impl Window {
             if msg.message != WM_MOUSEMOVE && msg.message != WM_LBUTTONUP {
                 return Ok(false);
             }
-            let width = self.monitor.drag_to(drag, msg.pt.x, self.scale);
-            let mut changed = panel.width != width;
-            panel.width = width;
-            if drag.moving() {
-                // 平移直接复用窗口内容。放手后恢复遮挡裁剪和手柄悬停状态。
-                panel.moving = msg.message != WM_LBUTTONUP;
-                changed = !panel.moving;
-                if panel.moving {
-                    let previous = self.monitor.clip();
-                    self.monitor
-                        .place(self.hwnd, width.pixels(self.scale), true)?;
-                    if previous != self.monitor.clip() && self.surface.snapshot().width > 0 {
-                        self.present(None)?;
-                    }
-                } else {
-                    self.monitor.end_move(self.hwnd, drag, self.scale)?;
-                }
-            }
+            let released = msg.message == WM_LBUTTONUP;
+            let mut changed = if drag.moving() {
+                panel.moving = !released;
+                self.move_panel(drag, msg.pt, panel.width.pixels(self.scale), released)?
+            } else if let Some(f) = &self.float {
+                let (x, width) = drag.resize_float(msg.pt.x, self.scale);
+                let y = f.position.1;
+                panel.width = width;
+                self.float_to(
+                    POINT { x, y },
+                    msg.pt,
+                    width.pixels(self.scale),
+                    floating::Placement::drag(released),
+                )?;
+                true
+            } else {
+                let width = self.monitor.drag_to(drag, msg.pt.x, self.scale);
+                let changed = panel.width != width;
+                panel.width = width;
+                changed
+            };
             if msg.message == WM_LBUTTONUP {
                 if drag.moving() || panel.has_lyrics() {
                     changed = true;
@@ -583,9 +633,9 @@ fn pump(
         let mut region = None;
         let remount = msg.message == REMOUNT
             && (msg.wParam.0 == 0
-                || window
-                    .as_ref()
-                    .is_some_and(|w| w.hwnd.0 as usize == msg.wParam.0));
+                || window.as_ref().is_some_and(|w| {
+                    w.hwnd.0 as usize == msg.wParam.0 || w.child.0 as usize == msg.wParam.0
+                }));
         let thread_timer = msg.message == WM_TIMER && msg.hwnd.is_invalid();
         if thread_timer && desktop.on_timer(msg.wParam.0) {
             break;
@@ -593,12 +643,35 @@ fn pump(
         let retry = thread_timer && timer != 0 && msg.wParam.0 == timer;
         if remount || retry {
             refresh = true;
+        } else if let Some(w) = &mut window
+            && w.hwnd == msg.hwnd
+            && ((msg.message == WM_TIMER && msg.wParam.0 == floating::HIDE)
+                || msg.message == WM_INPUT)
+        {
+            let dismiss = msg.message == WM_TIMER || floating::outside_press(&msg);
+            if dismiss && w.hide_if_idle() {
+                if w.frame_ms.take().is_some() {
+                    unsafe {
+                        let _ = KillTimer(Some(w.hwnd), FRAME_TIMER);
+                    }
+                }
+                ctx.input.pointer = None;
+                w.advance_slide()?;
+            }
+        } else if msg.message == WM_TIMER
+            && msg.wParam.0 == floating::SLIDE
+            && let Some(w) = &mut window
+            && w.hwnd == msg.hwnd
+        {
+            w.advance_slide()?;
         } else if msg.message == layout::CHANGED
             || window
                 .as_ref()
                 .is_some_and(|w| w.hwnd == msg.hwnd && w.monitor.shell_changed(&msg))
         {
-            if let Some(w) = &mut window {
+            if let Some(w) = &mut window
+                && w.float.is_none()
+            {
                 w.monitor.invalidate();
                 // SAFETY: 同一窗口重复设置同一计时器，等待 Explorer 图标动画结束。
                 unsafe {
@@ -628,6 +701,7 @@ fn pump(
                 && w.drag.is_none()
                 && desktop.enabled
                 && w.monitor.visible()
+                && !w.collapsed()
                 && !ctx.input.down
                 && !panel.sliding()
                 && let Some(id) = panel.session
@@ -650,10 +724,9 @@ fn pump(
                 refresh = true;
                 dirty = true;
             }
-        } else if window
-            .as_ref()
-            .is_some_and(|w| w.hwnd == msg.hwnd && w.drag.is_none() && !panel.sliding())
-            && matches!(msg.message, WM_RBUTTONDOWN | WM_RBUTTONUP)
+        } else if window.as_ref().is_some_and(|w| {
+            w.hwnd == msg.hwnd && w.drag.is_none() && !panel.sliding() && !w.collapsed()
+        }) && matches!(msg.message, WM_RBUTTONDOWN | WM_RBUTTONUP)
         {
             if msg.message == WM_RBUTTONDOWN {
                 right_pressed = panel.session;
@@ -671,7 +744,7 @@ fn pump(
         {
             let x = msg.lParam.0 as i16 as f32 / w.scale;
             let y = (msg.lParam.0 >> 16) as i16 as f32 / w.scale;
-            let start = msg.message == WM_LBUTTONDOWN && panel.slider_hit(x, y);
+            let start = msg.message == WM_LBUTTONDOWN && !w.collapsed() && panel.slider_hit(x, y);
             let dragging = w.drag;
             if start || panel.sliding() {
                 if start {
@@ -732,7 +805,9 @@ fn pump(
             if let Some(drag) = dragging
                 && w.drag.is_none()
             {
-                desktop.commit_drag(w.monitor.finish_drag(drag, desktop.layout, panel.width));
+                let mut layout = w.monitor.finish_drag(drag, desktop.layout, panel.width);
+                layout.floating = w.float.as_ref().map(|f| f.position);
+                desktop.commit_drag(layout);
                 refresh = true;
             }
         } else if !matches!(msg.message, WAKE | DESKTOP_WAKE | layout::READY) {
@@ -829,9 +904,15 @@ fn pump(
             && let Some(w) = &mut window
             && w.drag.is_none()
         {
-            match w.monitor.update(w.hwnd, desktop.layout, refresh) {
-                Ok(changed) => dirty |= changed,
-                Err(error) => eprintln!("面板布局更新失败: {error}"),
+            if w.float.is_some() != desktop.layout.floating.is_some() {
+                w.restore_host(desktop.layout, panel.width.pixels(w.scale))?;
+                dirty = true;
+            }
+            if w.float.is_none() {
+                match w.monitor.update(w.hwnd, desktop.layout, refresh) {
+                    Ok(changed) => dirty |= changed,
+                    Err(error) => eprintln!("面板布局更新失败: {error}"),
+                }
             }
         }
         if progress_changed
@@ -1016,7 +1097,10 @@ fn desktop_smoke() -> Result<()> {
         hwnd: window.hwnd,
         message: WM_LBUTTONDOWN,
         lParam: LPARAM(handle as isize),
-        pt: POINT { x: 100, y: 0 },
+        pt: POINT {
+            x: window.monitor.bar_rect()?.left + 100,
+            y: window.monitor.bar_rect()?.top + 1,
+        },
         ..Default::default()
     };
     let edge = panel.width.pixels(window.scale) - 1;

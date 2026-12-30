@@ -109,6 +109,13 @@ enum Player {
 }
 
 impl Player {
+    fn kind(&self) -> window::Kind {
+        match self {
+            Self::Qq { .. } => window::Kind::Qq,
+            Self::Cloud { .. } => window::Kind::Cloud,
+            Self::Soda { .. } => window::Kind::Soda,
+        }
+    }
     fn from_source(source: &str, lyrics: &Arc<qq_lyrics::LyricsIndex>) -> Option<Self> {
         if source == "汽水音乐" || source.eq_ignore_ascii_case("SodaMusic.exe") {
             return Some(Self::Soda {
@@ -204,6 +211,7 @@ fn supported_session(
 }
 
 struct Watch {
+    process: window::PlayerProcess,
     session: Session,
     track: Option<i64>,
     playback: Option<i64>,
@@ -232,6 +240,7 @@ impl Watch {
 
     fn new(session: Session, player: Player, id: u64, sender: Sender<Event>) -> Result<Self> {
         let mut watch = Self {
+            process: window::PlayerProcess::new(player.kind()),
             session,
             track: None,
             playback: None,
@@ -356,6 +365,67 @@ fn startup_retries_media_and_respects_stop() {
     );
 }
 
+// 只有播放会话中断时才定期检查主进程，并补查可能漏掉的会话恢复通知。
+fn wait_for_session(rx: &Receiver<Event>, deadline: Instant) -> Option<Event> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Some(Event::Rebind);
+    }
+    match rx.recv_timeout(remaining) {
+        Ok(event) => Some(event),
+        Err(RecvTimeoutError::Timeout) => Some(Event::Rebind),
+        Err(RecvTimeoutError::Disconnected) => None,
+    }
+}
+
+#[test]
+fn disconnected_session_keeps_checking_until_stop() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    for _ in 0..10 {
+        assert!(matches!(
+            wait_for_session(&rx, Instant::now()),
+            Some(Event::Rebind)
+        ));
+    }
+    let deadline = Instant::now() + Duration::from_secs(1);
+    tx.send(Event::Reselect).unwrap();
+    assert!(matches!(
+        wait_for_session(&rx, deadline),
+        Some(Event::Reselect)
+    ));
+    tx.send(Event::Stop).unwrap();
+    assert!(matches!(wait_for_session(&rx, deadline), Some(Event::Stop)));
+    drop(tx);
+    assert!(wait_for_session(&rx, deadline).is_none());
+}
+
+// 新会话准备好后再切换。旧会话暂时消失时，只更新播放状态，不发空会话通知。
+fn replace_watch(
+    active: &mut Option<Watch>,
+    next: Option<Watch>,
+    id: u64,
+    waiting: bool,
+    publish: &impl Fn(Update),
+) -> Option<Instant> {
+    if next.is_none()
+        && let Some(watch) = active
+        && watch.process.running()
+    {
+        if !waiting {
+            let paused = Playback {
+                rate_milli: 1000,
+                ..Default::default()
+            };
+            watch.last_playback = Some(paused);
+            publish(Update::Playback(paused));
+        }
+        return Some(Instant::now() + Duration::from_secs(1));
+    }
+    *active = next;
+    publish(Update::Session(active.as_ref().map(|_| id)));
+    None
+}
+
 fn listen(
     mut lyrics: bool,
     tx: Sender<Event>,
@@ -387,41 +457,56 @@ fn listen(
     let mut id = 0;
     let mut track = TrackReader::default();
     let mut first = Some(Event::Rebind);
-    while let Some(mut event) = first.take().or_else(|| track.receive(&rx, id)) {
+    let mut recheck = None;
+    while let Some(mut event) = first.take().or_else(|| {
+        if let Some(deadline) = recheck {
+            wait_for_session(&rx, deadline)
+        } else {
+            track.receive(&rx, id)
+        }
+    }) {
         if matches!(event, Event::Stop) {
             break;
         }
         if matches!(event, Event::Rebind | Event::Reselect) {
-            let Ok(selected) = supported_session(
+            let waiting = recheck.is_some();
+            let selected = match supported_session(
                 &manager,
                 &lyrics_index,
                 &tx,
                 &mut standby,
                 active.as_ref().map(|w| &w.session),
-            ) else {
-                continue;
+            ) {
+                Ok(selected) => selected,
+                Err(_) if active.is_some() => None,
+                Err(_) => continue,
             };
             // 其他应用加入或退出时，保留当前播放器的订阅、滚动位置和窗口还原状态。
-            if id != 0
+            if !waiting
+                && id != 0
                 && active.as_ref().map(|watch| &watch.session)
                     == selected.as_ref().map(|(session, _)| session)
             {
                 continue;
             }
             // GetSessions 可能返回同一播放器的新包装对象。仅状态变化时按来源保留订阅。
-            if matches!(event, Event::Reselect)
+            if !waiting
+                && matches!(event, Event::Reselect)
                 && let (Some(w), Some((s, _))) = (&active, &selected)
                 && let (Ok(a), Ok(b)) = (w.session.SourceAppUserModelId(), s.SourceAppUserModelId())
                 && a == b
             {
                 continue;
             }
+            let next = selected
+                .and_then(|(session, player)| Watch::new(session, player, id + 1, tx.clone()).ok());
+            recheck = replace_watch(&mut active, next, id + 1, waiting, &publish);
+            if recheck.is_some() {
+                continue;
+            }
             event = Event::Rebind;
             id += 1;
             track = TrackReader::default();
-            active = selected
-                .and_then(|(session, player)| Watch::new(session, player, id, tx.clone()).ok());
-            publish(Update::Session(active.as_ref().map(|_| id)));
         }
         if let Event::Lyrics(enabled) = event {
             lyrics = enabled;
@@ -450,6 +535,8 @@ fn listen(
                     publish(update);
                 }
             }
+            // 断开时仍可唤起主窗口和调音量，不向失效会话发送命令。
+            _ if recheck.is_some() => continue,
             Event::Command(n, action) if n == id => {
                 let _ = control(session, action);
                 watch.refresh_playback(&publish);
@@ -858,6 +945,42 @@ fn only_supported_players_are_eligible() {
         .find_map(|source| Player::from_source(source, &index))
         .is_none()
     );
+}
+
+#[test]
+#[ignore = "需要正在运行的受支持播放器，只模拟媒体会话中断，不改变实际播放状态"]
+fn desktop_session_recovery() -> Result<()> {
+    unsafe {
+        RoInitialize(RO_INIT_MULTITHREADED)?;
+    }
+    let result = (|| {
+        let manager = Manager::RequestAsync()?.join()?;
+        let index = Arc::new(qq_lyrics::LyricsIndex::default());
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let connect = |id| {
+            let (session, player) =
+                supported_session(&manager, &index, &tx, &mut Vec::new(), None)?
+                    .expect("需要播放器");
+            Watch::new(session, player, id, tx.clone())
+        };
+        let mut active = Some(connect(1)?);
+        let (updates, queue) = std::sync::mpsc::channel();
+        let publish = |update| updates.send(update).unwrap();
+        for attempt in 0..4 {
+            assert!(replace_watch(&mut active, None, 2, attempt != 0, &publish).is_some());
+        }
+        assert!(replace_watch(&mut active, Some(connect(2)?), 2, true, &publish).is_none());
+        assert!(
+            matches!(queue.try_recv(),Ok(Update::Playback(p)) if !p.playing && !p.enabled.contains(&true))
+        );
+        assert!(matches!(queue.try_recv(), Ok(Update::Session(Some(2)))));
+        assert!(queue.try_recv().is_err());
+        Ok(())
+    })();
+    unsafe {
+        RoUninitialize();
+    }
+    result
 }
 
 #[test]

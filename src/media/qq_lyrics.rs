@@ -914,6 +914,8 @@ fn words(syllables: &[RawSyllable], start: u64, end: u64) -> Option<Vec<Word>> {
 mod tests {
     use super::*;
 
+    const SYNTHETIC_QRC: &[u8] = include_bytes!("../../tests/fixtures/synthetic_qm.qrc");
+
     #[test]
     fn qmc_mask_decodes_the_offset_header() {
         let encrypted = [
@@ -938,7 +940,7 @@ mod tests {
         fs::create_dir(&lyrics).unwrap();
         fs::write(
             lyrics.join("Tester - Test Song - 30 - Fixture_qm.qrc"),
-            include_bytes!("fixtures/synthetic_qm.qrc"),
+            SYNTHETIC_QRC,
         )
         .unwrap();
         let index = LyricsIndex::from_roots(&[root.path().to_path_buf()]);
@@ -1122,7 +1124,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(
             lyrics.join("Tester - Late Song - 30 - Fixture_qm.qrc"),
-            include_bytes!("fixtures/synthetic_qm.qrc"),
+            SYNTHETIC_QRC,
         )
         .unwrap();
         let sheet = index
@@ -1139,7 +1141,7 @@ mod tests {
         fs::create_dir(&lyrics).unwrap();
         fs::write(
             lyrics.join("Tester - Test Song - 45 - Fixture_qm.qrc"),
-            include_bytes!("fixtures/synthetic_qm.qrc"),
+            SYNTHETIC_QRC,
         )
         .unwrap();
         let index = LyricsIndex::from_roots(&[root.path().to_path_buf()]);
@@ -1152,7 +1154,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(
             lyrics.join("Tester - Test Song - 30 - Fixture_qm.qrc"),
-            include_bytes!("fixtures/synthetic_qm.qrc"),
+            SYNTHETIC_QRC,
         )
         .unwrap();
         let sheet = index

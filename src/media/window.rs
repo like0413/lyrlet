@@ -1,16 +1,21 @@
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HWND},
+        Foundation::{CloseHandle, HANDLE, HWND, WAIT_TIMEOUT},
+        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
         System::Threading::{
             OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-            QueryFullProcessImageNameW,
+            PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
         },
+        System::Variant::VARIANT,
         UI::{
-            Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW},
+            Accessibility::{
+                CUIAutomation, IUIAutomation, IUIAutomationInvokePattern, TreeScope_Descendants,
+                UIA_AutomationIdPropertyId, UIA_InvokePatternId,
+            },
             WindowsAndMessaging::*,
         },
     },
-    core::{PCWSTR, PWSTR, w},
+    core::{Owned, PCWSTR, PWSTR, w},
 };
 
 pub(super) fn matches_qq(source: &str) -> bool {
@@ -38,6 +43,40 @@ pub(super) enum Kind {
     Soda,
 }
 
+// 持有主进程的同步句柄，避免后台渲染进程残留或 PID 重用影响退出判断。
+pub(super) struct PlayerProcess {
+    kind: Kind,
+    handle: Option<Owned<HANDLE>>,
+}
+
+impl PlayerProcess {
+    pub(super) fn new(kind: Kind) -> Self {
+        let mut process = Self { kind, handle: None };
+        process.attach();
+        process
+    }
+
+    fn attach(&mut self) -> bool {
+        let Some(player) = main_window(self.kind) else {
+            return false;
+        };
+        // SAFETY: 只申请等待权限，不阻塞 UI。无法取得句柄时用已验证的主窗口判断。
+        self.handle = unsafe {
+            OpenProcess(PROCESS_SYNCHRONIZE, false, player.pid)
+                .ok()
+                .map(|h| Owned::new(h))
+        };
+        true
+    }
+
+    pub(super) fn running(&mut self) -> bool {
+        if let Some(handle) = &self.handle {
+            return unsafe { WaitForSingleObject(**handle, 0) } == WAIT_TIMEOUT;
+        }
+        self.attach()
+    }
+}
+
 impl Toggle {
     pub fn toggle(&mut self, kind: Kind) {
         let Some(player) = main_window(kind) else {
@@ -56,21 +95,9 @@ impl Toggle {
                 .filter(|(saved, _)| *saved == player)
                 .map(|(_, cmd)| cmd);
             let (command, next) = action(visible, minimized, in_front, restore);
-            // 汽水收进托盘时会暂停渲染。单独显示 HWND 只能看到旧画面，
-            // 通过已注册的应用入口让正在运行的客户端自行恢复。
-            if !visible && matches!(kind, Kind::Soda) {
-                let mut launch = SHELLEXECUTEINFOW {
-                    cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-                    fMask: SEE_MASK_FLAG_NO_UI,
-                    lpVerb: w!("open"),
-                    lpFile: w!("shell:AppsFolder\\com.soda.music"),
-                    nShow: SW_SHOWNORMAL.0,
-                    ..Default::default()
-                };
-                self.restore = None;
-                if ShellExecuteExW(&mut launch).is_ok() {
-                    self.restore = next.map(|cmd| (player, cmd));
-                }
+            // 汽水收进托盘时暂停渲染。让客户端处理托盘点击，避免再次启动应用。
+            if !visible && matches!(kind, Kind::Soda) && invoke_soda_tray().unwrap_or(false) {
+                self.restore = next.map(|cmd| (player, cmd));
                 return;
             }
             if !ShowWindowAsync(hwnd, command).as_bool() {
@@ -96,6 +123,51 @@ impl Toggle {
             }
         }
     }
+}
+
+fn soda_icon(name: &str) -> bool {
+    matches!(name.trim(), "汽水音乐" | "SodaMusic")
+}
+
+fn invoke_soda_tray() -> windows::core::Result<bool> {
+    // SAFETY: 媒体线程已初始化 WinRT MTA。仅查找通知图标，排除同名的任务栏应用按钮。
+    unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let condition = automation.CreatePropertyCondition(
+            UIA_AutomationIdPropertyId,
+            &VARIANT::from("NotifyItemIcon"),
+        )?;
+        for class in [
+            w!("Shell_TrayWnd"),
+            w!("TopLevelWindowForOverflowXamlIsland"),
+            w!("NotifyIconOverflowWindow"),
+        ] {
+            let Ok(root) =
+                FindWindowW(class, None).and_then(|hwnd| automation.ElementFromHandle(hwnd))
+            else {
+                continue;
+            };
+            let Ok(icons) = root.FindAll(TreeScope_Descendants, &condition) else {
+                continue;
+            };
+            for i in 0..icons.Length()? {
+                let Ok(icon) = icons.GetElement(i) else {
+                    continue;
+                };
+                if icon
+                    .CurrentName()
+                    .is_ok_and(|name| soda_icon(&name.to_string()))
+                {
+                    let invoke: IUIAutomationInvokePattern =
+                        icon.GetCurrentPatternAs(UIA_InvokePatternId)?;
+                    invoke.Invoke()?;
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn action(
@@ -210,6 +282,75 @@ mod tests {
     fn desktop_soda_window() {
         let player = main_window(Kind::Soda).expect("汽水音乐主窗口");
         assert!(is_soda_process(player.pid));
+        let mut process = PlayerProcess::new(Kind::Soda);
+        assert!(process.handle.is_some());
+        assert!(process.running());
+    }
+
+    #[test]
+    fn process_handle_detects_exit() {
+        use std::{
+            os::windows::{io::IntoRawHandle, process::CommandExt},
+            process::{Command, Stdio},
+        };
+        use windows::Win32::System::Threading::{CREATE_NO_WINDOW, GetCurrentProcessId};
+        let mut process = PlayerProcess {
+            kind: Kind::Soda,
+            handle: Some(unsafe {
+                Owned::new(OpenProcess(PROCESS_SYNCHRONIZE, false, GetCurrentProcessId()).unwrap())
+            }),
+        };
+        assert!(process.running());
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+        process.handle = Some(unsafe { Owned::new(HANDLE(child.into_raw_handle())) });
+        assert!(!process.running());
+    }
+
+    #[test]
+    fn matches_only_soda_notification_names() {
+        assert!(soda_icon(" 汽水音乐"));
+        assert!(soda_icon("汽水音乐"));
+        assert!(!soda_icon("汽水音乐助手"));
+        assert!(!soda_icon("汽水音乐 - 浏览器"));
+    }
+
+    #[test]
+    #[ignore = "需要已收进托盘的汽水音乐，短暂唤起并还原窗口"]
+    fn soda_tray_roundtrip() {
+        use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+        unsafe {
+            RoInitialize(RO_INIT_MULTITHREADED).unwrap();
+        }
+        let player = main_window(Kind::Soda).unwrap();
+        unsafe {
+            assert!(!IsWindowVisible(player.hwnd).as_bool());
+        }
+        let mut toggle = Toggle::default();
+        for _ in 0..2 {
+            let start = std::time::Instant::now();
+            for visible in [true, false] {
+                toggle.toggle(Kind::Soda);
+                assert_eq!(toggle.restore.is_some(), visible);
+                while unsafe { IsWindowVisible(player.hwnd).as_bool() } != visible {
+                    assert!(start.elapsed().as_secs() < 2);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert!(main_window(Kind::Soda) == Some(player));
+                if visible {
+                    println!("托盘唤起耗时 {:?}", start.elapsed());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        }
+        unsafe {
+            RoUninitialize();
+        }
     }
 
     #[test]

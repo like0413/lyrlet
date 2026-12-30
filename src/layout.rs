@@ -102,6 +102,7 @@ pub struct DragLocks {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Layout {
+    pub floating: Option<(i32, i32)>,
     position: Position,
     pub width: PanelWidth,
     taskbar_first: bool,
@@ -115,6 +116,7 @@ impl Default for Layout {
     fn default() -> Self {
         Self {
             position: Auto,
+            floating: None,
             width: PanelWidth::default(),
             taskbar_first: false,
             progress_top: true,
@@ -136,6 +138,11 @@ impl Layout {
 
     fn read(key: &Key) -> Self {
         let mut layout = Self::default();
+        if let Ok(coords) = key.get_string("floating")
+            && let Some((x, y)) = coords.split_once(',')
+        {
+            layout.floating = x.parse().ok().zip(y.parse().ok());
+        }
         if let Ok(value) = key.get_string("position") {
             layout.position = if value == "custom" {
                 key.get_u32("panelOffset")
@@ -185,6 +192,12 @@ impl Layout {
             POSITIONS.iter().find(|p| p.0 == self.position).unwrap().1
         };
         key.set_string("position", id)?;
+        key.set_string(
+            "floating",
+            self.floating
+                .map(|(x, y)| format!("{x},{y}"))
+                .unwrap_or_default(),
+        )?;
         key.set_u32("lyricsHidden", u32::from(self.lyrics_hidden))?;
         key.set_u32("panelWidth", self.width.0)?;
         key.set_u32("positionLocked", u32::from(self.locks.position))?;
@@ -214,12 +227,22 @@ impl Layout {
     pub fn menu(self, menu: TrayMenu) -> TrayMenu {
         let mut positions = TrayMenu::new();
         for (position, id, label) in POSITIONS {
-            positions = positions.item(TrayItem::new(id, label).checked(self.position == position));
+            positions = positions.item(
+                TrayItem::new(id, label)
+                    .checked(self.floating.is_none() && self.position == position),
+            );
         }
         positions = positions.item(
-            TrayItem::new("custom", "自定义")
-                .checked(matches!(self.position, Custom(_)))
-                .disabled(true),
+            TrayItem::new(
+                "custom",
+                if self.floating.is_some() {
+                    "桌面悬浮"
+                } else {
+                    "自定义"
+                },
+            )
+            .checked(self.floating.is_some() || matches!(self.position, Custom(_)))
+            .disabled(true),
         );
         menu.submenu("面板位置", positions)
             .submenu(
@@ -264,6 +287,7 @@ impl Layout {
                 if let Some((style, ..)) = BACKGROUNDS.iter().find(|b| b.2 == id) {
                     self.background = *style;
                 } else if let Some(p) = POSITIONS.iter().find(|p| p.1 == id) {
+                    self.floating = None;
                     self.position = p.0;
                 }
             }
@@ -401,6 +425,21 @@ pub struct Drag {
 }
 
 impl Drag {
+    pub fn resize_float(self, screen_x: i32, scale: f32) -> (i32, PanelWidth) {
+        let left = self.grip == Grip::ResizeLeft;
+        let dx = (screen_x - self.start) * if left { -1 } else { 1 };
+        let width = PanelWidth::clamped((self.width.logical() + dx as f32 / scale).round() as u32);
+        (
+            self.origin.x
+                + if left {
+                    self.origin.width - width.pixels(scale)
+                } else {
+                    0
+                },
+            width,
+        )
+    }
+
     pub fn moving(self) -> bool {
         self.grip == Grip::Move
     }
@@ -453,6 +492,7 @@ pub struct Monitor {
     buttons: Option<buttons::Buttons>,
     bounds: Bounds,
     applied: Option<Placement>,
+    floating: bool,
 }
 
 impl Drop for Monitor {
@@ -500,7 +540,50 @@ impl Monitor {
             buttons: None,
             bounds: Bounds::default(),
             applied: None,
+            floating: false,
         }
+    }
+
+    pub fn reset_float(&mut self) {
+        self.floating = false;
+        self.applied = None;
+    }
+
+    pub fn bar_rect(&self) -> windows::core::Result<RECT> {
+        let mut rect = RECT::default();
+        unsafe {
+            GetWindowRect(self.bar, &mut rect)?;
+        }
+        Ok(rect)
+    }
+
+    pub fn float_at(&mut self, x: i32, width: i32) {
+        self.floating = true;
+        self.applied = Some(Placement {
+            x,
+            width,
+            left: 0,
+            right: width,
+        });
+    }
+
+    pub fn dock(
+        &mut self,
+        hwnd: HWND,
+        x: i32,
+        drag: Drag,
+        scale: f32,
+    ) -> windows::core::Result<()> {
+        let span = (self.bounds.tray - drag.origin.width).max(0);
+        let snap = (SNAP * scale).round() as i32;
+        self.bounds.position = if x <= snap {
+            Left
+        } else if x >= span - snap {
+            Right
+        } else {
+            Position::custom(x, span)
+        };
+        self.end_move(hwnd, drag, scale)
     }
 
     pub fn needs_resize(&self, width: i32) -> bool {
@@ -508,7 +591,11 @@ impl Monitor {
     }
 
     pub fn clip(&self) -> Clip {
-        self.applied.map(Placement::clip).unwrap_or_default()
+        let mut clip = self.applied.map(Placement::clip).unwrap_or_default();
+        if self.floating {
+            clip.square_left = false;
+        }
+        clip
     }
 
     pub fn visible(&self) -> bool {
@@ -547,7 +634,7 @@ impl Monitor {
         layout: Layout,
         refresh: bool,
     ) -> windows::core::Result<bool> {
-        if !layout.taskbar_first {
+        if !layout.taskbar_first || layout.floating.is_some() {
             self.stop_shell_events(hwnd);
             self.buttons = None;
         } else if self.buttons.is_none() {
@@ -631,9 +718,9 @@ impl Monitor {
             Grip::Move
         } else if locks.width {
             return None;
-        } else if position != Left && x - p.left < left_edge {
+        } else if (self.floating || position != Left) && x - p.left < left_edge {
             Grip::ResizeLeft
-        } else if position != Right && p.right - x <= edge {
+        } else if (self.floating || position != Right) && p.right - x <= edge {
             Grip::ResizeRight
         } else {
             return None;
@@ -670,7 +757,7 @@ impl Monitor {
 
     pub fn finish_drag(&self, drag: Drag, mut layout: Layout, width: PanelWidth) -> Layout {
         layout.width = width;
-        if self.bounds.position != drag.position {
+        if !self.floating && self.bounds.position != drag.position {
             layout.position = self.bounds.position;
         }
         layout
@@ -778,6 +865,7 @@ mod tests {
             .open(r"Software\LyrletLayoutTest")?;
         let layout = Layout {
             position: Right,
+            floating: Some((-1250, 150)),
             width: PanelWidth(325),
             taskbar_first: true,
             progress_top: true,
@@ -800,6 +888,7 @@ mod tests {
         assert_eq!(Layout::read(&key), layout);
         let custom = Layout {
             position: Custom(35791),
+            floating: None,
             ..layout
         };
         custom.write(&key)?;

@@ -73,6 +73,7 @@ impl Layer {
         clip: Clip,
         dirty: Option<RECT>,
         transparent: bool,
+        offset: Option<POINT>,
     ) -> Result<()> {
         let size = SIZE {
             cx: frame.width as i32,
@@ -84,6 +85,7 @@ impl Layer {
             right: size.cx,
             bottom: size.cy,
         };
+        let dirty = dirty.filter(|_| offset.is_none());
         let mut area = dirty.unwrap_or(full);
         if dirty.is_some() {
             area.left = area.left.max(clip.left);
@@ -133,6 +135,25 @@ impl Layer {
             }
         }
 
+        if let Some(offset) = offset {
+            slide_pixels(dest, self.stride, width, frame.height as usize, offset);
+        }
+        self.submit(hwnd, size, dirty.map(|_| area))
+    }
+
+    pub(super) fn present_tab(&mut self, hwnd: HWND, size: SIZE, tab: RECT) -> Result<()> {
+        assert!(size.cx as usize <= self.stride && size.cy as usize <= self.height);
+        // 分层窗口中 alpha 为零的区域不接收鼠标。
+        let dest = unsafe { std::slice::from_raw_parts_mut(self.bits, self.stride * self.height) };
+        dest.fill(0);
+        for y in tab.top..tab.bottom {
+            let row = &mut dest[y as usize * self.stride..][..size.cx as usize];
+            row[tab.left as usize..tab.right as usize].fill(0xe0467196);
+        }
+        self.submit(hwnd, size, None)
+    }
+
+    fn submit(&self, hwnd: HWND, size: SIZE, dirty: Option<RECT>) -> Result<()> {
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
@@ -147,8 +168,8 @@ impl Layer {
             psize: &size,
             pblend: &blend,
             dwFlags: ULW_ALPHA,
-            prcDirty: if dirty.is_some() {
-                &area
+            prcDirty: if let Some(area) = &dirty {
+                area
             } else {
                 std::ptr::null()
             },
@@ -156,6 +177,33 @@ impl Layer {
         };
         // SAFETY: 所有指针在同步提交结束前保持有效，窗口位置由任务栏布局控制。
         unsafe { UpdateLayeredWindowIndirect(hwnd, &info).ok() }
+    }
+}
+
+// 在固定窗口内移动预乘像素，屏幕外的部分裁掉，避免滑入相邻显示器。
+fn slide_pixels(pixels: &mut [u32], stride: usize, width: usize, height: usize, offset: POINT) {
+    let pixels = &mut pixels[..height * stride];
+    if offset.y != 0 {
+        let n = offset.y.unsigned_abs() as usize * stride;
+        let end = pixels.len() - n;
+        if offset.y < 0 {
+            pixels.copy_within(n.., 0);
+            pixels[end..].fill(0);
+        } else {
+            pixels.copy_within(..end, n);
+            pixels[..n].fill(0);
+        }
+    } else if offset.x != 0 {
+        let n = offset.x.unsigned_abs() as usize;
+        for row in pixels.chunks_exact_mut(stride) {
+            if offset.x < 0 {
+                row.copy_within(n..width, 0);
+                row[width - n..width].fill(0);
+            } else {
+                row.copy_within(..width - n, n);
+                row[..n].fill(0);
+            }
+        }
     }
 }
 
@@ -205,6 +253,20 @@ fn shade(color: u32, x: i32, dy: i32, clip: Clip, radius: f32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slides_clip_without_copying_padding() {
+        for (x, y, expected) in [
+            (-1, 0, [2, 3, 0, 4, 6, 7, 0, 8]),
+            (1, 0, [0, 1, 2, 4, 0, 5, 6, 8]),
+            (0, -1, [5, 6, 7, 8, 0, 0, 0, 0]),
+            (0, 1, [0, 0, 0, 0, 1, 2, 3, 4]),
+        ] {
+            let mut pixels = [1, 2, 3, 4, 5, 6, 7, 8];
+            slide_pixels(&mut pixels, 4, 3, 2, POINT { x, y });
+            assert_eq!(pixels, expected);
+        }
+    }
 
     #[test]
     fn corners_are_premultiplied_and_clipped() {
