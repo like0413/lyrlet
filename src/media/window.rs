@@ -5,7 +5,10 @@ use windows::{
             OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
             QueryFullProcessImageNameW,
         },
-        UI::WindowsAndMessaging::*,
+        UI::{
+            Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW},
+            WindowsAndMessaging::*,
+        },
     },
     core::{PCWSTR, PWSTR, w},
 };
@@ -28,6 +31,7 @@ pub(super) struct Toggle {
     restore: Option<(Player, SHOW_WINDOW_CMD)>,
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Kind {
     Qq,
     Cloud,
@@ -41,7 +45,7 @@ impl Toggle {
             return;
         };
         let hwnd = player.hwnd;
-        // SAFETY: 每次点击都重新验证进程和窗口。只改变显示状态，不发送关闭或播放命令。
+        // SAFETY: 每次点击都重新验证进程和窗口，不发送关闭或播放命令。
         unsafe {
             let visible = IsWindowVisible(hwnd).as_bool();
             let minimized = IsIconic(hwnd).as_bool();
@@ -52,6 +56,23 @@ impl Toggle {
                 .filter(|(saved, _)| *saved == player)
                 .map(|(_, cmd)| cmd);
             let (command, next) = action(visible, minimized, in_front, restore);
+            // 汽水收进托盘时会暂停渲染。单独显示 HWND 只能看到旧画面，
+            // 通过已注册的应用入口让正在运行的客户端自行恢复。
+            if !visible && matches!(kind, Kind::Soda) {
+                let mut launch = SHELLEXECUTEINFOW {
+                    cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+                    fMask: SEE_MASK_FLAG_NO_UI,
+                    lpVerb: w!("open"),
+                    lpFile: w!("shell:AppsFolder\\com.soda.music"),
+                    nShow: SW_SHOWNORMAL.0,
+                    ..Default::default()
+                };
+                self.restore = None;
+                if ShellExecuteExW(&mut launch).is_ok() {
+                    self.restore = next.map(|cmd| (player, cmd));
+                }
+                return;
+            }
             if !ShowWindowAsync(hwnd, command).as_bool() {
                 return;
             }

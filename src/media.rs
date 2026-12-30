@@ -304,6 +304,58 @@ pub fn run(
     result
 }
 
+// 登录时媒体服务可能尚未就绪。等待期间仍响应退出和歌词设置。
+fn connect_media<T>(
+    rx: &Receiver<Event>,
+    lyrics: &mut bool,
+    delay: Duration,
+    mut connect: impl FnMut() -> Result<T>,
+) -> Result<Option<T>> {
+    for attempt in 0.. {
+        match connect() {
+            Ok(connection) => return Ok(Some(connection)),
+            Err(error) if attempt >= 30 => return Err(error),
+            Err(_) => {}
+        }
+        let deadline = Instant::now() + delay;
+        loop {
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(None),
+                Ok(Event::Lyrics(enabled)) => *lyrics = enabled,
+                Err(RecvTimeoutError::Timeout) => break,
+                Ok(_) => {}
+            }
+        }
+    }
+    unreachable!()
+}
+
+#[test]
+fn startup_retries_media_and_respects_stop() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut lyrics = true;
+    tx.send(Event::Lyrics(false)).unwrap();
+    let mut attempts = 0;
+    let result = connect_media(&rx, &mut lyrics, Duration::ZERO, || {
+        attempts += 1;
+        if attempts < 3 {
+            Err(windows::core::Error::empty())
+        } else {
+            Ok(attempts)
+        }
+    });
+    assert_eq!(result.unwrap(), Some(3));
+    assert!(!lyrics);
+    tx.send(Event::Stop).unwrap();
+    assert!(
+        connect_media::<()>(&rx, &mut lyrics, Duration::ZERO, || {
+            Err(windows::core::Error::empty())
+        })
+        .unwrap()
+        .is_none()
+    );
+}
+
 fn listen(
     mut lyrics: bool,
     tx: Sender<Event>,
@@ -311,12 +363,18 @@ fn listen(
     publish: impl Fn(Update),
     lyrics_index: Arc<qq_lyrics::LyricsIndex>,
 ) -> Result<()> {
-    let manager = Manager::RequestAsync()?.join()?;
-    let notify = tx.clone();
-    let token = manager.SessionsChanged(&TypedEventHandler::new(move |_, _| {
-        let _ = notify.send(Event::Rebind);
-        Ok(())
-    }))?;
+    let Some((manager, token)) = connect_media(&rx, &mut lyrics, Duration::from_secs(2), || {
+        let manager = Manager::RequestAsync()?.join()?;
+        let notify = tx.clone();
+        let token = manager.SessionsChanged(&TypedEventHandler::new(move |_, _| {
+            let _ = notify.send(Event::Rebind);
+            Ok(())
+        }))?;
+        Ok((manager, token))
+    })?
+    else {
+        return Ok(());
+    };
     let notify = tx.clone();
     let current_token = manager
         .CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
