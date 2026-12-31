@@ -34,3 +34,13 @@ fn darkens_only_background() {
     assert_eq!(result.foreground[(0, 0)].0, [200, 100, 50, 255]);
     assert_eq!(result.background[(0, 0)].0, [120, 60, 30, 255]);
 }
+
+#[test]
+fn retains_cover_detail_for_desktop_zoom() {
+    let img = RgbaImage::from_fn(272, 272, |x, _| {
+        image::Rgba([if x % 2 == 0 { 255 } else { 0 }, 0, 0, 255])
+    });
+    let mut buf = Cursor::new(Vec::new());
+    img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+    assert_eq!(decode(buf.get_ref()).unwrap().foreground, img);
+}

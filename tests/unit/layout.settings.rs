@@ -12,6 +12,7 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
         .open(r"Software\LyrletLayoutTest")?;
     let layout = Layout {
         position: Right,
+        desktop_zoom: 165,
         floating: Some((-1250, 150)),
         width: PanelWidth(325),
         taskbar_first: true,
@@ -47,6 +48,7 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
     key.set_string("progressPosition", "invalid")?;
     key.set_string("position", "center")?;
     key.set_u32("panelWidth", u32::MAX)?;
+    key.set_u32("desktopZoom", u32::MAX)?;
     key.set_string("occlusion", "invalid")?;
     key.set_u32("edgeAutoHide", 2)?;
     key.set_u32("lyricsHidden", 0)?;

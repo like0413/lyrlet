@@ -12,6 +12,22 @@ fn only_button_down_dismisses() {
 }
 
 #[test]
+fn desktop_zoom_fits_work_area() {
+    let work = RECT {
+        left: -1280,
+        top: 0,
+        right: 0,
+        bottom: 960,
+    };
+    assert_eq!(
+        zoom_limit(work, layout::PanelWidth::default(), 48., 1.25),
+        400
+    );
+    assert_eq!(zoom_limit(work, layout::PanelWidth::MAX, 48., 1.5), 177);
+    assert_eq!(zoom_limit(work, layout::PanelWidth::MAX, 48., 3.), 100);
+}
+
+#[test]
 fn snap_to_nearest_work_edge() {
     let work = RECT {
         left: -1920,
@@ -40,7 +56,7 @@ fn floating_smoke() -> Result<()> {
     panel.apply(Update::Session(Some(1)));
     let mut w = Window::attach(instance, &mut panel)?.unwrap();
     let original = w.height;
-    for scale in [1., 1.5, 2., w.bar_scale] {
+    for scale in [1., 1.5, 2., 1.25 * 1.37, 2.75, 3.99, 5., w.bar_scale] {
         w.rescale(scale)?;
         w.surface
             .render(&mut panel_context(false), &mut panel, false);
@@ -200,8 +216,39 @@ fn floating_smoke() -> Result<()> {
         },
         w.hwnd
     );
+    // 从右上角放大，回到任务栏后再拖出，检查两个宿主的实际像素尺寸。
+    let (x, y) = w.float.as_ref().unwrap().position;
+    let width = panel.width.pixels(w.scale);
+    let height = w.height;
     msg.message = WM_LBUTTONDOWN;
+    msg.lParam = LPARAM((2 << 16) + (width - 2) as isize);
+    msg.pt = POINT {
+        x: x + width - 2,
+        y: y + 2,
+    };
     w.pointer(&msg, &mut ctx, &mut panel)?;
+    assert!(w.drag.unwrap().corner().is_some());
+    msg.message = WM_MOUSEMOVE;
+    msg.pt.x += width;
+    msg.pt.y -= height;
+    w.pointer(&msg, &mut ctx, &mut panel)?;
+    w.render(&mut ctx, &mut panel, None, true)?;
+    assert_eq!(w.desktop_zoom, 200);
+    assert_eq!(w.surface.snapshot().width as i32, width * 2);
+    assert_eq!(w.surface.snapshot().height as i32, height * 2);
+    assert_eq!(w.float.as_ref().unwrap().position, (x, y - height));
+    msg.message = WM_LBUTTONUP;
+    w.pointer(&msg, &mut ctx, &mut panel)?;
+    w.render(&mut ctx, &mut panel, None, true)?;
+    let (x, y) = w.float.as_ref().unwrap().position;
+    msg.message = WM_LBUTTONDOWN;
+    msg.lParam = LPARAM(((height as isize) << 16) + (grip * 2) as isize);
+    msg.pt = POINT {
+        x: x + grip * 2,
+        y: y + height,
+    };
+    w.pointer(&msg, &mut ctx, &mut panel)?;
+    assert!(w.drag.unwrap().moving());
     msg.message = WM_LBUTTONUP;
     msg.pt = POINT {
         x: bar.left + 160,
@@ -213,7 +260,26 @@ fn floating_smoke() -> Result<()> {
     unsafe {
         GetWindowRect(w.hwnd, &mut rect)?;
     }
+    assert_eq!(w.height, original);
+    assert_eq!(w.scale, w.bar_scale);
     assert_eq!(rect.top, bar.top);
     assert!((rect.left + grip - msg.pt.x).abs() <= 1);
+    msg.hwnd = w.hwnd;
+    msg.message = WM_LBUTTONDOWN;
+    msg.lParam = LPARAM(((original as isize / 2) << 16) + grip as isize);
+    msg.pt = POINT {
+        x: rect.left + grip,
+        y: rect.top + original / 2,
+    };
+    w.pointer(&msg, &mut ctx, &mut panel)?;
+    msg.message = WM_MOUSEMOVE;
+    msg.pt.y -= original * 4;
+    w.pointer(&msg, &mut ctx, &mut panel)?;
+    assert_eq!(w.height, original * 2);
+    assert_eq!(w.desktop_zoom, 200);
+    msg.message = WM_LBUTTONUP;
+    w.pointer(&msg, &mut ctx, &mut panel)?;
+    w.render(&mut ctx, &mut panel, None, true)?;
+    assert_eq!(w.surface.snapshot().height as i32, original * 2);
     Ok(())
 }

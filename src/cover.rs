@@ -71,17 +71,19 @@ pub fn decode(bytes: &[u8]) -> Option<Cover> {
     if source.width() <= 1 || source.height() <= 1 {
         return None;
     }
-    let foreground = if source.width().min(source.height()) >= 136 {
+    // 桌面放大 4 倍、屏幕缩放 200% 时，34 个逻辑像素需要 272 像素的封面。
+    let side = source.width().min(source.height()).clamp(68, 272);
+    let foreground = if source.width().min(source.height()) >= side * 2 {
         center_resize(
-            &center_thumbnail(&source, 136, 136),
-            68,
-            68,
+            &center_thumbnail(&source, side * 2, side * 2),
+            side,
+            side,
             FilterType::Lanczos3,
         )
-        .into_rgba8()
     } else {
-        center_resize(&source, 68, 68, FilterType::Lanczos3).into_rgba8()
-    };
+        center_resize(&source, side, side, FilterType::Lanczos3)
+    }
+    .into_rgba8();
     if foreground.pixels().all(|p| p[3] == 0) {
         return None;
     }

@@ -266,6 +266,7 @@ pub(super) fn pump(
                 && w.drag.is_none()
             {
                 let mut layout = w.monitor.finish_drag(drag, desktop.layout, panel.width);
+                layout.desktop_zoom = w.desktop_zoom;
                 layout.floating = w.float.as_ref().map(|f| f.position);
                 desktop.commit_drag(layout);
                 refresh = true;

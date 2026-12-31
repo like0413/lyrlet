@@ -84,6 +84,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 struct Window {
     child: HWND,
     bar_scale: f32,
+    desktop_zoom: u32,
+    desktop_dpi: f32,
+    zoom_limit: u32,
     logical_height: f32,
     height: i32,
     grab: POINT,
@@ -149,6 +152,9 @@ impl Window {
             let window = Self {
                 child: hwnd,
                 bar_scale: scale,
+                desktop_zoom: 100,
+                desktop_dpi: scale,
+                zoom_limit: layout::MAX_ZOOM,
                 logical_height: panel.height,
                 height: rect.bottom,
                 grab: POINT::default(),
@@ -328,8 +334,36 @@ impl Window {
             return Ok(false);
         }
         let x = msg.lParam.0 as i16 as i32;
+        let local = POINT {
+            x,
+            y: (msg.lParam.0 >> 16) as i16 as i32,
+        };
+        let size = SIZE {
+            cx: panel.width.pixels(self.scale),
+            cy: self.height,
+        };
         let grip = if panel.showing_volume() {
             None
+        } else if let Some(f) = &self.float
+            && !panel.locks.width
+            && let Some((left, top)) = layout::Corner::hit(local, size, self.desktop_dpi)
+        {
+            let (x, y) = f.position;
+            self.monitor.zoom_drag(
+                layout::Corner {
+                    left,
+                    top,
+                    start: msg.pt,
+                    zoom: self.desktop_zoom,
+                    origin: RECT {
+                        left: x,
+                        top: y,
+                        right: x + size.cx,
+                        bottom: y + size.cy,
+                    },
+                },
+                panel.width,
+            )
         } else {
             self.monitor
                 .drag_at(x, msg.pt.x, panel.width, self.scale, panel.locks)
@@ -337,7 +371,11 @@ impl Window {
         if msg.message == WM_MOUSEMOVE {
             let cursor = match self.drag.or(grip.filter(|_| !ctx.input.down)) {
                 Some(drag) if drag.moving() => IDC_HAND,
-                Some(_) => IDC_SIZEWE,
+                Some(drag) => match drag.corner() {
+                    Some(c) if c.left == c.top => IDC_SIZENWSE,
+                    Some(_) => IDC_SIZENESW,
+                    None => IDC_SIZEWE,
+                },
                 None if panel.slider_hit(
                     x as f32 / self.scale,
                     (msg.lParam.0 >> 16) as i16 as f32 / self.scale,
@@ -401,6 +439,8 @@ impl Window {
             let mut changed = if drag.moving() {
                 panel.moving = !released;
                 self.move_panel(drag, msg.pt, panel.width, released)?
+            } else if let Some(corner) = drag.corner() {
+                self.zoom_panel(corner, msg.pt, panel.width, released)?
             } else if let Some(f) = &self.float {
                 let (x, width) = drag.resize_float(msg.pt.x, self.scale);
                 let y = f.position.1;

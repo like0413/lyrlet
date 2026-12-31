@@ -1,5 +1,7 @@
 //! 布局设置的读写和菜单映射。注册表键名与旧版设置保持兼容。
-use super::{BackgroundStyle, DragLocks, FULL_RANGE, Layout, PanelWidth, Position, Position::*};
+use super::{
+    BackgroundStyle, DragLocks, FULL_RANGE, Layout, MAX_ZOOM, PanelWidth, Position, Position::*,
+};
 use cpui_desktop::{TrayItem, TrayMenu};
 use windows_registry::{CURRENT_USER, Key};
 
@@ -36,6 +38,11 @@ impl Layout {
 
     fn read(key: &Key) -> Self {
         let mut layout = Self::default();
+        if let Ok(zoom) = key.get_u32("desktopZoom")
+            && (100..=MAX_ZOOM).contains(&zoom)
+        {
+            layout.desktop_zoom = zoom;
+        }
         if let Ok(coords) = key.get_string("floating")
             && let Some((x, y)) = coords.split_once(',')
         {
@@ -100,6 +107,7 @@ impl Layout {
         )?;
         key.set_u32("edgeAutoHide", u32::from(self.edge_auto_hide))?;
         key.set_u32("lyricsHidden", u32::from(self.lyrics_hidden))?;
+        key.set_u32("desktopZoom", self.desktop_zoom)?;
         key.set_u32("panelWidth", self.width.0)?;
         key.set_u32("positionLocked", u32::from(self.locks.position))?;
         key.set_u32("widthLocked", u32::from(self.locks.width))?;

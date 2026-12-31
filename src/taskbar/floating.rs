@@ -111,6 +111,12 @@ pub(super) struct Float {
     slide: Option<Slide>,
 }
 
+fn zoom_limit(work: RECT, width: layout::PanelWidth, height: f32, dpi: f32) -> u32 {
+    let horizontal = (work.right - work.left) as f32 / width.logical();
+    let vertical = (work.bottom - work.top) as f32 / height;
+    ((horizontal.min(vertical) * 100. / dpi).floor() as u32).clamp(100, layout::MAX_ZOOM)
+}
+
 fn snap(pt: POINT, size: SIZE, work: RECT, gap: i32) -> (POINT, Option<Edge>) {
     let right = (work.right - size.cx).max(work.left);
     let bottom = (work.bottom - size.cy).max(work.top);
@@ -203,6 +209,29 @@ impl Window {
         Ok(())
     }
 
+    pub(super) fn zoom_panel(
+        &mut self,
+        corner: layout::Corner,
+        pt: POINT,
+        width: layout::PanelWidth,
+        released: bool,
+    ) -> Result<bool> {
+        let zoom = corner.target(pt).min(self.zoom_limit);
+        if !released && zoom == self.desktop_zoom {
+            return Ok(false);
+        }
+        let scale = self.desktop_dpi * zoom as f32 / 100.;
+        self.rescale(scale)?;
+        self.desktop_zoom = zoom;
+        let p = corner.position(width.pixels(scale), self.height);
+        let center = POINT {
+            x: (corner.origin.left + corner.origin.right) / 2,
+            y: (corner.origin.top + corner.origin.bottom) / 2,
+        };
+        self.float_to(p, center, width, Placement::drag(released))?;
+        Ok(true)
+    }
+
     pub(super) fn float_to(
         &mut self,
         mut p: POINT,
@@ -211,12 +240,28 @@ impl Window {
         placement: Placement,
     ) -> Result<()> {
         let monitor = unsafe { MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST) };
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
         if placement != Placement::Dragging {
+            // SAFETY: monitor 由 MonitorFromPoint 取得，info 的大小已初始化。
+            unsafe {
+                GetMonitorInfoW(monitor, &mut info).ok()?;
+            }
             let (mut x, mut y) = (0, 0);
             if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) }.is_ok()
                 && x > 0
             {
-                let scale = x as f32 / 96.;
+                self.desktop_dpi = x as f32 / 96.;
+                self.zoom_limit = zoom_limit(
+                    info.rcWork,
+                    logical_width,
+                    self.logical_height,
+                    self.desktop_dpi,
+                );
+                self.desktop_zoom = self.desktop_zoom.min(self.zoom_limit);
+                let scale = self.desktop_dpi * self.desktop_zoom as f32 / 100.;
                 if placement == Placement::Released && scale != self.scale {
                     let ratio = scale / self.scale;
                     p.x = anchor.x - ((anchor.x - p.x) as f32 * ratio).round() as i32;
@@ -232,14 +277,12 @@ impl Window {
         };
         let mut edge = None;
         if placement != Placement::Dragging {
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            unsafe {
-                GetMonitorInfoW(monitor, &mut info).ok()?;
-            }
-            (p, edge) = snap(p, size, info.rcWork, (10. * self.scale).round() as i32);
+            (p, edge) = snap(
+                p,
+                size,
+                info.rcWork,
+                (10. * self.desktop_dpi).round() as i32,
+            );
         }
         if self.float.is_none() {
             self.switch_host(true)?;
@@ -283,6 +326,7 @@ impl Window {
         layout: layout::Layout,
         width: layout::PanelWidth,
     ) -> Result<bool> {
+        self.desktop_zoom = layout.desktop_zoom;
         let changed = self.edge_auto_hide != layout.edge_auto_hide;
         if changed {
             self.set_edge_auto_hide(layout.edge_auto_hide);
@@ -318,6 +362,15 @@ impl Window {
     ) -> Result<bool> {
         let bar = self.monitor.bar_rect()?;
         let inside = pt.x >= bar.left && pt.x < bar.right && pt.y >= bar.top && pt.y < bar.bottom;
+        // 从任务栏脱离时立即恢复桌面倍率，同时保持鼠标抓住原来的逻辑位置。
+        if !inside && self.float.is_none() {
+            self.desktop_dpi = self.bar_scale;
+            let scale = self.desktop_dpi * self.desktop_zoom as f32 / 100.;
+            let ratio = scale / self.scale;
+            self.rescale(scale)?;
+            self.grab.x = (self.grab.x as f32 * ratio).round() as i32;
+            self.grab.y = (self.grab.y as f32 * ratio).round() as i32;
+        }
         let p = POINT {
             x: pt.x - self.grab.x,
             y: pt.y - self.grab.y,
@@ -454,7 +507,8 @@ impl Window {
     }
 
     fn tab_size(&self) -> i32 {
-        ((2. * self.scale).round() as i32).clamp(1, self.height.min(self.monitor.clip().right))
+        ((2. * self.desktop_dpi).round() as i32)
+            .clamp(1, self.height.min(self.monitor.clip().right))
     }
 
     // 在原窗口内画窄条，其余像素完全透明并穿透鼠标，避免跨屏露出。

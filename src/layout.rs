@@ -79,6 +79,7 @@ pub struct DragLocks {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Layout {
+    pub desktop_zoom: u32,
     pub floating: Option<(i32, i32)>,
     position: Position,
     pub width: PanelWidth,
@@ -94,6 +95,7 @@ impl Default for Layout {
     fn default() -> Self {
         Self {
             position: Auto,
+            desktop_zoom: 100,
             floating: None,
             width: PanelWidth::default(),
             taskbar_first: false,
@@ -211,6 +213,7 @@ impl Placement {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Grip {
+    Zoom(Corner),
     Move,
     ResizeLeft,
     ResizeRight,
@@ -225,7 +228,67 @@ pub struct Drag {
     width: PanelWidth,
 }
 
+pub const MAX_ZOOM: u32 = 400;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Corner {
+    pub left: bool,
+    pub top: bool,
+    pub origin: RECT,
+    pub start: POINT,
+    pub zoom: u32,
+}
+
+impl Corner {
+    pub fn hit(point: POINT, size: SIZE, scale: f32) -> Option<(bool, bool)> {
+        let radius = (9. * scale).round() as i32;
+        let side = |v: i32, n: i32| {
+            if !(0..n).contains(&v) {
+                None
+            } else if v < radius {
+                Some(true)
+            } else if v >= n - radius {
+                Some(false)
+            } else {
+                None
+            }
+        };
+        Some((side(point.x, size.cx)?, side(point.y, size.cy)?))
+    }
+    pub fn target(self, pt: POINT) -> u32 {
+        let dx = (pt.x - self.start.x) as f32 * if self.left { -1. } else { 1. };
+        let dy = (pt.y - self.start.y) as f32 * if self.top { -1. } else { 1. };
+        let w = (self.origin.right - self.origin.left) as f32;
+        let h = (self.origin.bottom - self.origin.top) as f32;
+        // 沿对角线投影，始终从按下时的尺寸计算，避免逐帧舍入造成漂移。
+        let change = (dx * w + dy * h) / (w * w + h * h);
+        ((self.zoom as f32 * (1. + change)).round() as u32).clamp(100, MAX_ZOOM)
+    }
+    pub fn position(self, width: i32, height: i32) -> POINT {
+        POINT {
+            x: if self.left {
+                self.origin.right - width
+            } else {
+                self.origin.left
+            },
+            y: if self.top {
+                self.origin.bottom - height
+            } else {
+                self.origin.top
+            },
+        }
+    }
+}
+
 impl Drag {
+    pub fn corner(self) -> Option<Corner> {
+        if let Grip::Zoom(c) = self.grip {
+            Some(c)
+        } else {
+            None
+        }
+    }
+
     pub fn resize_float(self, screen_x: i32, scale: f32) -> (i32, PanelWidth) {
         let left = self.grip == Grip::ResizeLeft;
         let dx = (screen_x - self.start) * if left { -1 } else { 1 };
@@ -501,6 +564,16 @@ impl Monitor {
             occupied,
         };
         self.place(hwnd, panel.right, false)
+    }
+
+    pub fn zoom_drag(&self, corner: Corner, width: PanelWidth) -> Option<Drag> {
+        Some(Drag {
+            grip: Grip::Zoom(corner),
+            start: corner.start.x,
+            origin: self.applied?,
+            position: self.bounds.position,
+            width,
+        })
     }
 
     pub fn drag_at(

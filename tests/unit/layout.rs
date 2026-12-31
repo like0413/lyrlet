@@ -108,3 +108,55 @@ fn clip_preserves_anchor_and_merges_overlaps() {
     assert_eq!(Right.clip(100, 200, &mut []), (0, 200));
     assert_eq!(Right.clip(100, 200, &mut [(270, 320)]), (0, 170));
 }
+
+#[test]
+fn desktop_corners_keep_opposite_anchor_and_original_minimum() {
+    let size = SIZE { cx: 300, cy: 60 };
+    for left in [false, true] {
+        for top in [false, true] {
+            let local = POINT {
+                x: if left { 3 } else { 297 },
+                y: if top { 3 } else { 57 },
+            };
+            assert_eq!(Corner::hit(local, size, 1.25), Some((left, top)));
+            let origin = RECT {
+                left: -800,
+                top: 200,
+                right: -500,
+                bottom: 260,
+            };
+            let start = POINT {
+                x: origin.left + local.x,
+                y: origin.top + local.y,
+            };
+            let corner = Corner {
+                left,
+                top,
+                start,
+                origin,
+                zoom: 100,
+            };
+            let dx = if left { -300 } else { 300 };
+            let dy = if top { -60 } else { 60 };
+            assert_eq!(
+                corner.target(POINT {
+                    x: start.x + dx,
+                    y: start.y + dy
+                }),
+                200
+            );
+            assert_eq!(
+                corner.target(POINT {
+                    x: start.x - dx,
+                    y: start.y - dy
+                }),
+                100
+            );
+            let p = corner.position(600, 120);
+            assert_eq!(p.x, if left { -1100 } else { -800 });
+            assert_eq!(p.y, if top { 140 } else { 200 });
+        }
+    }
+    assert!(Corner::hit(POINT { x: 1, y: 30 }, size, 1.25).is_none());
+    assert!(Corner::hit(POINT { x: 150, y: 0 }, size, 1.25).is_none());
+}
