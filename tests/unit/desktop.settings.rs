@@ -81,7 +81,35 @@ fn settings_window_smoke() -> Result<()> {
     for x in [103., 161., 219., 277.] {
         assert_eq!(hit(x, 64.), HTCLIENT as isize);
     }
-    click(321., 423.);
+    desktop.layout.floating = Some((80, 100));
+    desktop.layout.position = crate::layout::Position::Right;
+    sync(&desktop);
+    paint();
+    preview("floating");
+    click(319., 219.);
+    assert!(matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="right"));
+    desktop.layout.position = crate::layout::Position::Custom(40000);
+    sync(&desktop);
+    paint();
+    preview("custom");
+    click(315., 219.);
+    assert!(matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="custom"));
+    desktop.layout = Layout::default();
+    sync(&desktop);
+    paint();
+    click(302., 329.);
+    assert!(
+        matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="progress-gradient")
+    );
+    click(321., 478.);
+    assert!(
+        matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="desktop-capsule")
+    );
+    click(321., 533.);
+    assert!(
+        matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="rotate-cover")
+    );
+    click(321., 588.);
     assert!(
         matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="edge-auto-hide")
     );

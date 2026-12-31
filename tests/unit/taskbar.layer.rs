@@ -19,6 +19,7 @@ fn corners_are_premultiplied_and_clipped() {
     let clip = Clip {
         left: 0,
         right: 300,
+        capsule: false,
         square_left: true,
     };
     let white = 0xffffffff;
@@ -28,6 +29,7 @@ fn corners_are_premultiplied_and_clipped() {
         let clipped = Clip {
             left: 12,
             right: 240,
+            capsule: false,
             square_left: false,
         };
         assert_eq!(shade(white, 11, 20, clipped, radius), 0);
@@ -47,6 +49,7 @@ fn transparent_corners_scale_premultiplied_channels_and_alpha() {
     let clip = Clip {
         left: 12,
         right: 300,
+        capsule: false,
         square_left: false,
     };
     let semi = 0x80808080;
@@ -64,4 +67,18 @@ fn transparent_corners_scale_premultiplied_channels_and_alpha() {
         assert!(channel.abs_diff(alpha) <= 1);
     }
     assert_eq!(shade_alpha(0x01000000, 150, 30, clip, 9.), 0x01000000);
+}
+
+// 验证最终提交给 Windows 的预乘像素，而非未裁切的 CPUI 底图。
+impl Layer {
+    pub(crate) fn verify_capsule(&self, width: usize) {
+        assert!(width <= self.stride);
+        // SAFETY: 测试在窗口线程读取，位图在 Layer 销毁前有效。
+        let pixels = unsafe { std::slice::from_raw_parts(self.bits, self.stride * self.height) };
+        let pixel = |x: usize, y: usize| pixels[y * self.stride + x];
+        for x in [0, width - 1] {
+            assert_eq!(pixel(x, self.height / 5), 0);
+            assert!(pixel(x, self.height / 2) >> 24 > 200);
+        }
+    }
 }

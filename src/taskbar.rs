@@ -91,6 +91,7 @@ struct Window {
     height: i32,
     grab: POINT,
     float: Option<floating::Float>,
+    desktop_capsule: bool,
     edge_auto_hide: bool,
     surface: Surface,
     layer: layer::Layer,
@@ -159,6 +160,7 @@ impl Window {
                 height: rect.bottom,
                 grab: POINT::default(),
                 float: None,
+                desktop_capsule: false,
                 edge_auto_hide: layout::Layout::default().edge_auto_hide,
                 surface,
                 layer,
@@ -189,14 +191,25 @@ impl Window {
         if self.collapsed() {
             return Ok(());
         }
+        let capsule = self.desktop_capsule && self.float.is_some();
+        let shape_changed = panel.capsule != capsule;
+        panel.capsule = capsule;
         panel.resizing = self.drag.is_some_and(|d| !d.moving());
         panel.advance(std::time::Instant::now());
         let width = panel.width.pixels(self.scale);
         let resizing = self.monitor.needs_resize(width);
-        let mut region = if resizing { None } else { region };
+        let mut region = if resizing || shape_changed {
+            None
+        } else {
+            region
+        };
         let active = enabled && panel.session.is_some();
         if resizing || (active && self.monitor.visible()) {
-            region = self.surface.render(ctx, panel, region.is_some()).or(region);
+            region = self
+                .surface
+                .render(ctx, panel, region.is_some())
+                .or(region)
+                .map(|r| panel.include_cover(r));
         }
         // 先备好完整帧，防止窗口放大时同步绘制仍读到旧尺寸。
         if resizing {
@@ -278,7 +291,10 @@ impl Window {
         self.layer.present(
             self.hwnd,
             self.surface.snapshot(),
-            self.monitor.clip(),
+            layout::Clip {
+                capsule: self.desktop_capsule && self.float.is_some(),
+                ..self.monitor.clip()
+            },
             dirty,
             self.surface.is_transparent(),
             self.slide_offset(),
@@ -342,10 +358,16 @@ impl Window {
             cx: panel.width.pixels(self.scale),
             cy: self.height,
         };
+        // 胶囊的四个矩形顶点透明，沿可见圆弧保留斜向缩放区域。
+        let corner_scale = if self.desktop_capsule {
+            self.desktop_dpi.max(size.cy as f32 / 36.)
+        } else {
+            self.desktop_dpi
+        };
         let grip = if panel.showing_volume() {
             None
         } else if let Some(f) = &self.float
-            && let Some((left, top)) = layout::Corner::hit(local, size, self.desktop_dpi)
+            && let Some((left, top)) = layout::Corner::hit(local, size, corner_scale)
         {
             let (x, y) = f.position;
             self.monitor.zoom_drag(

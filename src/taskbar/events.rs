@@ -85,6 +85,8 @@ pub(super) fn pump(
 ) -> Result<()> {
     let mut panel = Panel::default();
     panel.progress_top = desktop.layout.progress_top;
+    panel.progress_gradient = desktop.layout.progress_gradient;
+    panel.rotate_cover = desktop.layout.rotate_cover;
     panel.lyrics_style = desktop.layout.lyrics_style;
     panel.background = desktop.layout.background;
     panel.system_light = desktop.layout.color_mode.light(system_light_theme());
@@ -294,6 +296,8 @@ pub(super) fn pump(
                         panel.system_light = desktop.layout.color_mode.light(system_light_theme());
                     }
                     panel.progress_top = desktop.layout.progress_top;
+                    panel.progress_gradient = desktop.layout.progress_gradient;
+                    panel.rotate_cover = desktop.layout.rotate_cover;
                     panel.lyrics_style = desktop.layout.lyrics_style;
                     panel.set_background(desktop.layout.background);
                     if previous_light != panel.light_theme() {
@@ -389,7 +393,12 @@ pub(super) fn pump(
             && desktop.enabled
             && let Some(w) = &mut window
         {
-            window_op!(w.progress(&panel));
+            if w.surface.gradient_changed(&panel) {
+                dirty = true;
+                region = None;
+            } else {
+                window_op!(w.progress(&panel));
+            }
         }
         if dirty && let Some(w) = &mut window {
             window_op!(w.render(&mut ctx, &mut panel, region, desktop.enabled));

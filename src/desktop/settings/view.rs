@@ -93,15 +93,17 @@ fn choice(
     items: &[(&'static str, &str)],
 ) {
     setting(ui, title, |ui| {
-        if ui
+        // 悬浮时再次点已选的任务栏位置也要触发停靠。
+        let mut clicked = false;
+        let changed = ui
             .segmented(&mut selected)
             .aria_label(title)
             .children(|group| {
                 for &(id, label) in items {
-                    group.item(id, label);
+                    clicked |= group.item(id, label).clicked();
                 }
-            })
-        {
+            });
+        if changed || clicked {
             menu(selected);
         }
     });
@@ -173,17 +175,27 @@ impl Settings {
                         ("background-blur", "背景模糊"),
                     ],
                 );
-                let position = match (l.floating, l.position) {
-                    (Some(_), _) | (_, Position::Custom(_)) => "",
-                    (_, Position::Auto) => "auto",
-                    (_, Position::Left) => "left",
-                    (_, Position::Right) => "right",
+                let position = match l.position {
+                    Position::Auto => "auto",
+                    Position::Left => "left",
+                    Position::Right => "right",
+                    Position::Custom(_) => "custom",
                 };
+                let positions = [
+                    ("auto", "自动"),
+                    ("left", "居左"),
+                    ("right", "居右"),
+                    ("custom", "自定义"),
+                ];
                 choice(
                     ui,
                     "面板位置",
                     position,
-                    &[("auto", "自动"), ("left", "居左"), ("right", "居右")],
+                    if matches!(l.position, Position::Custom(_)) {
+                        &positions
+                    } else {
+                        &positions[..3]
+                    },
                 );
                 choice(
                     ui,
@@ -197,7 +209,17 @@ impl Settings {
                 );
                 choice(
                     ui,
-                    "进度条位置",
+                    "进度条样式",
+                    if l.progress_gradient {
+                        "progress-gradient"
+                    } else {
+                        "progress-line"
+                    },
+                    &[("progress-line", "线条"), ("progress-gradient", "竖型渐变")],
+                );
+                choice(
+                    ui,
+                    "线条位置",
                     if l.progress_top {
                         "progress-top"
                     } else {
@@ -206,6 +228,8 @@ impl Settings {
                     &[("progress-top", "顶部"), ("progress-bottom", "底部")],
                 );
                 section(ui, "桌面悬浮");
+                toggle(ui, "胶囊模式", l.desktop_capsule, "desktop-capsule");
+                toggle(ui, "胶囊封面旋转", l.rotate_cover, "rotate-cover");
                 toggle(ui, "贴边自动隐藏", l.edge_auto_hide, "edge-auto-hide");
             }
             Page::General => {
@@ -238,7 +262,11 @@ impl Settings {
                 );
                 choice(
                     ui,
-                    "歌词行数",
+                    if l.desktop_capsule && l.floating.is_some() {
+                        "非胶囊行数"
+                    } else {
+                        "歌词行数"
+                    },
                     if l.lyrics_style.single {
                         "lyrics-single"
                     } else {

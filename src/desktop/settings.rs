@@ -15,7 +15,7 @@ use windows::{
 mod view;
 const CLASS: windows::core::PCWSTR = w!("LyrletSettings");
 const WIDTH: f32 = 380.;
-const HEIGHT: f32 = 492.;
+const HEIGHT: f32 = 631.;
 const TITLE_HEIGHT: f32 = 40.;
 
 pub(super) enum Event {

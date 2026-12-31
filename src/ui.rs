@@ -1,3 +1,4 @@
+mod disc;
 mod lyrics;
 mod surface;
 use crate::layout::{
@@ -241,8 +242,12 @@ pub struct Panel {
     pub width: PanelWidth,
     pub moving: bool,
     pub resizing: bool,
+    pub capsule: bool,
+    pub rotate_cover: bool,
+    disc: disc::Disc,
     pub lyrics_style: LyricsStyle,
     pub progress_top: bool,
+    pub progress_gradient: bool,
     pub background: BackgroundStyle,
     pub system_light: bool,
     progress: f64,
@@ -271,8 +276,12 @@ impl Default for Panel {
             width: PanelWidth::default(),
             moving: false,
             resizing: false,
+            capsule: false,
+            rotate_cover: crate::layout::Layout::default().rotate_cover,
+            disc: disc::Disc::default(),
             lyrics_style: LyricsStyle::default(),
             progress_top: true,
+            progress_gradient: false,
             background: BackgroundStyle::default(),
             system_light: false,
             progress: 0.,
@@ -315,6 +324,19 @@ impl Panel {
 
     pub fn light_theme(&self) -> bool {
         self.background != BackgroundStyle::Cover && self.system_light
+    }
+
+    fn progress_color(&self) -> u32 {
+        let theme = self.theme.unwrap_or(DEFAULT_PROGRESS);
+        if self.light_theme() {
+            lyrics::blend(theme, DARK_INK, 96)
+        } else {
+            theme
+        }
+    }
+
+    fn progress_pixels(&self, width: u32) -> u32 {
+        (self.progress.clamp(0., 1.) * f64::from(width)).round() as u32
     }
 
     pub fn set_background(&mut self, background: BackgroundStyle) {
@@ -403,8 +425,11 @@ impl Panel {
                 *self = Self {
                     session,
                     width: self.width,
+                    capsule: self.capsule,
+                    rotate_cover: self.rotate_cover,
                     lyrics_style: self.lyrics_style,
                     progress_top: self.progress_top,
+                    progress_gradient: self.progress_gradient,
                     background: self.background,
                     system_light: self.system_light,
                     art: self.art.take(),
@@ -503,6 +528,7 @@ impl Panel {
         } else {
             self.fade = None;
         }
+        self.disc = disc::Disc::default();
         self.art = next;
     }
 
@@ -541,6 +567,7 @@ impl Panel {
         if let Some(v) = &mut self.lyrics {
             v.release();
         }
+        self.disc.stop();
         self.show_lyrics = false;
         self.transitioning = false;
         self.dismiss_volume();
@@ -595,6 +622,10 @@ impl Panel {
         m.last_step = Some(now);
     }
 
+    fn rotating_cover(&self) -> bool {
+        self.capsule && self.rotate_cover && self.art.is_some() && self.volume.is_none()
+    }
+
     // 循环衔接时保持滚动节拍，渐变期间共用更快的计时器。
     pub fn next_frame_ms(&self) -> Option<u32> {
         if self.fade.is_some() || self.transitioning {
@@ -614,10 +645,17 @@ impl Panel {
         if !self.playback.playing {
             return None;
         }
-        if self.show_lyrics {
-            return self.lyrics.as_ref()?.next;
+        let text = if self.show_lyrics {
+            self.lyrics.as_ref().and_then(|view| view.next)
+        } else {
+            self.marquee.interval_ms
+        };
+        if self.rotating_cover() {
+            // 33 ms 在默认 Windows 时钟上会跨三个节拍，30 ms 通常落在两个节拍内。
+            Some(text.unwrap_or(30).min(30))
+        } else {
+            text
         }
-        self.marquee.interval_ms
     }
 
     // 在 advance 之前查询，保证封面渐变的最后一帧仍然整窗重绘。
@@ -630,6 +668,13 @@ impl Panel {
                 self.width.logical() - self.text_left(),
                 self.height,
             ));
+        }
+        if self.rotating_cover()
+            && self.playback.playing
+            && self.fade.is_none()
+            && self.marquee.interval_ms.is_none()
+        {
+            return Some(self.cover_bounds());
         }
         if self.volume.is_some()
             || self.fade.is_some()
@@ -797,6 +842,20 @@ impl App for Panel {
                         .paint(|p| volume_indicator(p, width, self.height, v, ink, light_on_dark));
                     return;
                 }
+                if self.progress_gradient && !self.capsule {
+                    let filled = self.progress_pixels(self.width.pixels(scale) as u32);
+                    if filled > 0 {
+                        let color = Color::hex(self.progress_color());
+                        ui.stack()
+                            .size(filled as f32 / scale, self.height)
+                            .bg_gradient(cpui::Gradient::linear(
+                                90.,
+                                color.alpha(0.),
+                                color.alpha(0.4),
+                            ))
+                            .children(|_| {});
+                    }
+                }
                 ui.row()
                     .size(width, self.height)
                     .pl(cover_left(self.height))
@@ -804,19 +863,22 @@ impl App for Panel {
                     .gap(0)
                     .items_center()
                     .children(|ui| {
+                        let cover_radius = if self.capsule { COVER_SIZE / 2. } else { 4. };
                         if let Some((cover, _)) = &self.art {
                             ui.stack()
                                 .size(COVER_SIZE, COVER_SIZE)
-                                .rounded(4)
+                                .rounded(cover_radius)
                                 .overflow_hidden()
                                 .children(|ui| {
-                                    ui.image(cover).size(COVER_SIZE, COVER_SIZE);
+                                    if !self.rotating_cover() {
+                                        ui.image(cover).size(COVER_SIZE, COVER_SIZE);
+                                    }
                                 });
                         } else {
                             ui.canvas(COVER_SIZE, COVER_SIZE).paint(|p| {
                                 p.rounded(
                                     Rect::new(0., 0., COVER_SIZE, COVER_SIZE),
-                                    4.,
+                                    cover_radius,
                                     ink.alpha(0.12),
                                 );
                                 p.text(Font::ui(20.), (10., 4.), "♫", ink);

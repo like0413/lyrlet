@@ -102,7 +102,8 @@ impl Layer {
         assert!(width <= self.stride && frame.height as usize <= self.height);
         // SAFETY: 位图在 Layer 生命周期内有效，写入范围已限制在画布内。
         let dest = unsafe { std::slice::from_raw_parts_mut(self.bits, self.stride * self.height) };
-        let radius = (size.cy as f32 / 8.).min((clip.right - clip.left) as f32 / 2.);
+        let radius = (size.cy as f32 * if clip.capsule { 0.5 } else { 0.125 })
+            .min((clip.right - clip.left) as f32 / 2.);
         for y in area.top..area.bottom {
             let src = &frame.pixels[y as usize * width..][..width];
             let row = &mut dest[y as usize * self.stride..][..width];

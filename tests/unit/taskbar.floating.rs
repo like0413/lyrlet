@@ -20,7 +20,7 @@ fn desktop_zoom_fits_work_area() {
         bottom: 960,
     };
     assert_eq!(
-        zoom_limit(work, layout::PanelWidth::default(), 48., 1.25),
+        zoom_limit(work, layout::PanelWidth::clamped(240), 48., 1.25),
         400
     );
     assert_eq!(zoom_limit(work, layout::PanelWidth::MAX, 48., 1.5), 177);
@@ -64,7 +64,13 @@ fn floating_smoke() -> Result<()> {
         assert_eq!(w.surface.snapshot().width as i32, panel.width.pixels(scale));
     }
     assert_eq!(w.height, original);
-    let layout = layout::Layout::default();
+    let layout = layout::Layout {
+        // 直接按原始尺寸拖动，任务栏按钮的异步查询由 desktop_smoke 单独验证。
+        taskbar_first: false,
+        desktop_zoom: 100,
+        desktop_capsule: false,
+        ..Default::default()
+    };
     w.monitor.update(w.hwnd, layout, true)?;
     let mut ctx = panel_context(false);
     w.render(&mut ctx, &mut panel, None, true)?;
@@ -224,15 +230,20 @@ fn floating_smoke() -> Result<()> {
         },
         w.hwnd
     );
+    saved.desktop_capsule = true;
+    assert!(w.sync_host(saved, panel.width)?);
+    w.render(&mut ctx, &mut panel, None, true)?;
+    assert!(panel.capsule && !panel.lyrics_style.single);
     // 从右上角放大，回到任务栏后再拖出，检查两个宿主的实际像素尺寸。
     let (x, y) = w.float.as_ref().unwrap().position;
     let width = panel.width.pixels(w.scale);
     let height = w.height;
     msg.message = WM_LBUTTONDOWN;
-    msg.lParam = LPARAM((2 << 16) + (width - 2) as isize);
+    let arc = height / 5;
+    msg.lParam = LPARAM(((arc as isize) << 16) + (width - arc) as isize);
     msg.pt = POINT {
-        x: x + width - 2,
-        y: y + 2,
+        x: x + width - arc,
+        y: y + arc,
     };
     w.pointer(&msg, &mut ctx, &mut panel)?;
     assert!(w.drag.unwrap().corner().is_some());
@@ -265,6 +276,7 @@ fn floating_smoke() -> Result<()> {
     w.pointer(&msg, &mut ctx, &mut panel)?;
     w.render(&mut ctx, &mut panel, None, true)?;
     assert_eq!(w.hwnd, w.child);
+    assert!(!panel.capsule && !panel.lyrics_style.single);
     unsafe {
         GetWindowRect(w.hwnd, &mut rect)?;
     }
@@ -289,5 +301,141 @@ fn floating_smoke() -> Result<()> {
     w.pointer(&msg, &mut ctx, &mut panel)?;
     w.render(&mut ctx, &mut panel, None, true)?;
     assert_eq!(w.surface.snapshot().height as i32, original * 2);
+    assert!(panel.capsule);
+    w.layer.verify_capsule(w.surface.snapshot().width as usize);
+    saved.desktop_capsule = false;
+    saved.desktop_zoom = w.desktop_zoom;
+    assert!(w.sync_host(saved, panel.width)?);
+    w.render(&mut ctx, &mut panel, None, true)?;
+    assert!(!panel.capsule);
+    Ok(())
+}
+
+#[test]
+#[ignore = "在 Windows 桌面测量旋转开销，使用 release 和单测试线程运行"]
+fn capsule_rotation_perf() -> Result<()> {
+    use std::time::{Duration, Instant};
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    fn cpu() -> windows::core::Result<f64> {
+        let mut times = [FILETIME::default(); 4];
+        let [created, exited, kernel, user] = &mut times;
+        unsafe {
+            GetProcessTimes(GetCurrentProcess(), created, exited, kernel, user)?;
+        }
+        let ticks = |t: &FILETIME| ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64;
+        Ok((ticks(kernel) + ticks(user)) as f64 * 1e-7)
+    }
+
+    let (instance, _) = initialize()?;
+    let mut panel = Panel::default();
+    panel.apply(Update::Session(Some(1)));
+    panel.apply(Update::Track("封面旋转测试".into(), "Lyrlet".into()));
+    panel.apply(Update::Art(crate::cover::Cover {
+        foreground: image::RgbaImage::from_fn(272, 272, |x, y| {
+            image::Rgba([x as u8, y as u8, 185, 255])
+        }),
+        background: image::RgbaImage::from_pixel(480, 96, image::Rgba([44, 40, 65, 255])),
+        theme: Some(0xffbc81),
+    }));
+    let mut w = Window::attach(instance, &mut panel)?.unwrap();
+    let mut ctx = panel_context(false);
+    let cores = std::thread::available_parallelism()?.get() as f64;
+    for zoom in [100, 200] {
+        w.sync_host(
+            layout::Layout {
+                desktop_capsule: true,
+                desktop_zoom: zoom,
+                floating: Some((80, 100)),
+                edge_auto_hide: false,
+                ..Default::default()
+            },
+            panel.width,
+        )?;
+        for words in [false, true] {
+            let text = "旋转封面性能测试";
+            panel.apply(Update::Lyrics(words.then(|| crate::lyrics::Sheet {
+                duration_ms: 60000,
+                lines: vec![crate::lyrics::Line {
+                    start: 0,
+                    end: 60000,
+                    text: text.into(),
+                    translation: None,
+                    words: vec![crate::lyrics::Word {
+                        start: 0,
+                        end: 60000,
+                        end_byte: text.len(),
+                    }],
+                }],
+            })));
+            let mut playback = media::Playback::playing_for_test();
+            playback.extrapolate = true;
+            panel.apply(Update::Playback(playback));
+            for spin in [false, true] {
+                panel.rotate_cover = spin;
+                let sample = |ms| {
+                    Update::Progress(media::Timeline {
+                        position_ms: ms,
+                        duration_ms: 60000,
+                        sampled_at: Instant::now(),
+                    })
+                };
+                panel.apply(sample(10000.));
+                w.render(&mut ctx, &mut panel, None, true)?;
+                std::thread::sleep(Duration::from_millis(320));
+                w.render(&mut ctx, &mut panel, None, true)?;
+                let mut frames = Vec::new();
+                let mut msg = MSG::default();
+                let started = Instant::now();
+                let before = cpu()?;
+                const SAMPLE: usize = 922;
+                unsafe {
+                    assert_ne!(SetTimer(Some(w.hwnd), SAMPLE, 500, None), 0);
+                }
+                while started.elapsed() < Duration::from_secs(6) {
+                    assert!(unsafe { GetMessageW(&mut msg, None, 0, 0).0 } > 0);
+                    if msg.message != WM_TIMER || msg.hwnd != w.hwnd {
+                        unsafe {
+                            DispatchMessageW(&msg);
+                        }
+                        continue;
+                    }
+                    if msg.wParam.0 == SAMPLE {
+                        panel.apply(sample(10320. + started.elapsed().as_secs_f64() * 1000.));
+                        w.progress(&panel)?;
+                    } else if msg.wParam.0 == FRAME_TIMER {
+                        let now = Instant::now();
+                        let region = panel.scroll_bounds();
+                        panel.scroll_tick(now);
+                        if panel.advance_progress(now) {
+                            w.progress(&panel)?;
+                        }
+                        w.render(&mut ctx, &mut panel, region, true)?;
+                        frames.push(now.elapsed().as_secs_f64() * 1e6);
+                    }
+                }
+                let used = cpu()? - before;
+                let elapsed = started.elapsed().as_secs_f64();
+                unsafe {
+                    KillTimer(Some(w.hwnd), SAMPLE)?;
+                }
+                frames.sort_by(f64::total_cmp);
+                let n = frames.len();
+                println!(
+                    "zoom={zoom} scale={} words={words} spin={spin} n={n} fps={:.1} mean_us={:.1} p95_us={:.1} cpu_ms={:.2} machine_pct={:.4}",
+                    w.scale,
+                    n as f64 / elapsed,
+                    frames.iter().sum::<f64>() / n.max(1) as f64,
+                    frames.get(n * 95 / 100).copied().unwrap_or_default(),
+                    used * 1000.,
+                    used * 100. / elapsed / cores
+                );
+            }
+            panel.apply(Update::Playback(media::Playback::default()));
+            w.render(&mut ctx, &mut panel, None, true)?;
+            std::thread::sleep(Duration::from_millis(320));
+            w.render(&mut ctx, &mut panel, None, true)?;
+            assert_eq!(w.frame_ms, None);
+        }
+    }
     Ok(())
 }

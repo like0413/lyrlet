@@ -45,6 +45,10 @@ fn lyrics_and_track_share_vertical_alignment() {
         ] {
             let mut ctx = Context::new(cpui::Theme::dark());
             let mut panel = Panel {
+                lyrics_style: LyricsStyle {
+                    alignment: LyricsAlignment::Left,
+                    ..Default::default()
+                },
                 height: 48.,
                 ..Default::default()
             };
@@ -789,6 +793,10 @@ fn sparse_progress_keeps_lyrics_between_polls() {
 fn switching_alignment_centers_each_line_and_restores_left_frame() {
     let mut ctx = Context::new(cpui::Theme::dark());
     let mut panel = Panel {
+        lyrics_style: LyricsStyle {
+            alignment: LyricsAlignment::Left,
+            ..Default::default()
+        },
         height: 48.,
         ..Default::default()
     };

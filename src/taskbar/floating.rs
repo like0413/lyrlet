@@ -326,6 +326,8 @@ impl Window {
         layout: layout::Layout,
         width: layout::PanelWidth,
     ) -> Result<bool> {
+        let capsule_changed = self.desktop_capsule != layout.desktop_capsule;
+        self.desktop_capsule = layout.desktop_capsule;
         let zoom_changed = self.desktop_zoom != layout.desktop_zoom;
         self.desktop_zoom = layout.desktop_zoom;
         let changed = self.edge_auto_hide != layout.edge_auto_hide;
@@ -342,7 +344,7 @@ impl Window {
             return Ok(true);
         }
         if self.float.is_some() == layout.floating.is_some() {
-            return Ok(changed);
+            return Ok(changed || capsule_changed);
         }
         if let Some((x, y)) = layout.floating {
             // 先记录主任务栏的可用宽度，供恢复悬浮后首次拖回使用。

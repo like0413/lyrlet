@@ -6,7 +6,14 @@ fn defaults_match_expected_appearance_and_behavior() {
     assert_eq!(layout.position, Auto);
     assert!(layout.progress_top);
     assert_eq!(layout.background, BackgroundStyle::Cover);
-    assert_eq!(layout.lyrics_style.alignment, LyricsAlignment::Left);
+    assert_eq!(layout.lyrics_style.alignment, LyricsAlignment::Center);
+    assert_eq!(layout.width, PanelWidth(268));
+    assert_eq!(layout.desktop_zoom, 130);
+    assert!(layout.taskbar_first && layout.desktop_capsule && layout.rotate_cover);
+    assert!(layout.edge_auto_hide && layout.floating.is_none());
+    assert!(!layout.progress_gradient && !layout.lyrics_hidden && !layout.lyrics_style.single);
+    assert_eq!(layout.lyrics_style.size, 14);
+    assert_eq!(layout.color_mode, ColorMode::System);
 }
 
 #[test]
@@ -29,7 +36,7 @@ fn only_the_visible_screen_left_edge_is_square() {
 
 #[test]
 fn dragging_tracks_the_exposed_edge_at_fractional_dpi() {
-    let width = PanelWidth::default();
+    let width = PanelWidth(240);
     for (position, grip, sign) in [(Left, Grip::ResizeRight, 1), (Right, Grip::ResizeLeft, -1)] {
         let origin = Placement {
             x: position.x(1920, 1600, 300),
@@ -68,7 +75,7 @@ fn dragging_tracks_the_exposed_edge_at_fractional_dpi() {
 fn moving_snaps_and_resizing_keeps_the_opposite_edge_fixed() {
     let drag = Drag {
         start: 600,
-        width: PanelWidth::default(),
+        width: PanelWidth(240),
         grip: Grip::Move,
         position: Custom(FULL_RANGE / 2),
         origin: Placement {

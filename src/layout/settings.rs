@@ -64,20 +64,29 @@ impl Layout {
         {
             layout.width = PanelWidth(width);
         }
-        // 旧版未保存该项，沿用贴边自动隐藏。
-        layout.edge_auto_hide = key.get_u32("edgeAutoHide").unwrap_or(1) != 0;
-        // 沿用旧版键值 0（左对齐）和 1（居中）。
+        let flag = |name: &str, default: bool| match key.get_u32(name) {
+            Ok(0) => false,
+            Ok(1) => true,
+            _ => default,
+        };
+        layout.desktop_capsule = flag("desktopCapsule", layout.desktop_capsule);
+        layout.rotate_cover = flag("rotateCover", layout.rotate_cover);
+        layout.edge_auto_hide = flag("edgeAutoHide", layout.edge_auto_hide);
         layout.lyrics_style.alignment = match key.get_u32("lyricsCentered") {
+            Ok(0) => LyricsAlignment::Left,
             Ok(1) => LyricsAlignment::Center,
-            _ => LyricsAlignment::Left,
+            _ => layout.lyrics_style.alignment,
         };
         if let Ok(size) = key.get_u32("lyricsFontSize")
             && LyricsStyle::SIZE_RANGE.contains(&size)
         {
             layout.lyrics_style.size = size;
         }
-        layout.lyrics_style.single = key.get_u32("lyricsSingleLine").unwrap_or(0) == 1;
-        layout.lyrics_hidden = key.get_u32("lyricsHidden").unwrap_or(0) == 1;
+        layout.lyrics_style.single = flag("lyricsSingleLine", layout.lyrics_style.single);
+        layout.lyrics_hidden = flag("lyricsHidden", layout.lyrics_hidden);
+        layout.progress_gradient = key
+            .get_string("progressStyle")
+            .is_ok_and(|s| s == "vertical-gradient");
         if let Ok(value) = key.get_string("progressPosition") {
             layout.progress_top = value != "bottom";
         }
@@ -86,7 +95,11 @@ impl Layout {
             .ok()
             .and_then(|v| BACKGROUNDS.iter().find(|b| b.1 == v).map(|b| b.0))
             .unwrap_or_default();
-        layout.taskbar_first = key.get_string("occlusion").is_ok_and(|v| v == "taskbar");
+        layout.taskbar_first = match key.get_string("occlusion").as_deref() {
+            Ok("component") => false,
+            Ok("taskbar") => true,
+            _ => layout.taskbar_first,
+        };
         layout
     }
 
@@ -116,6 +129,8 @@ impl Layout {
                 ColorMode::Light => "light",
             },
         )?;
+        key.set_u32("desktopCapsule", u32::from(self.desktop_capsule))?;
+        key.set_u32("rotateCover", u32::from(self.rotate_cover))?;
         key.set_u32("edgeAutoHide", u32::from(self.edge_auto_hide))?;
         key.set_u32("lyricsCentered", self.lyrics_style.alignment as u32)?;
         key.set_u32("lyricsFontSize", self.lyrics_style.size)?;
@@ -123,6 +138,14 @@ impl Layout {
         key.set_u32("lyricsHidden", u32::from(self.lyrics_hidden))?;
         key.set_u32("desktopZoom", self.desktop_zoom)?;
         key.set_u32("panelWidth", self.width.0)?;
+        key.set_string(
+            "progressStyle",
+            if self.progress_gradient {
+                "vertical-gradient"
+            } else {
+                "line"
+            },
+        )?;
         key.set_string(
             "progressPosition",
             if self.progress_top { "top" } else { "bottom" },
@@ -147,12 +170,17 @@ impl Layout {
 
     pub fn select(&mut self, id: &str) {
         match id {
+            "desktop-capsule" => self.desktop_capsule = !self.desktop_capsule,
+            "rotate-cover" => self.rotate_cover = !self.rotate_cover,
             "edge-auto-hide" => self.edge_auto_hide = !self.edge_auto_hide,
             "lyrics-single" => self.lyrics_style.single = true,
             "lyrics-double" => self.lyrics_style.single = false,
             "lyrics-left" => self.lyrics_style.alignment = LyricsAlignment::Left,
             "lyrics-center" => self.lyrics_style.alignment = LyricsAlignment::Center,
             "lyrics" => self.lyrics_hidden = !self.lyrics_hidden,
+            "custom" if matches!(self.position, Custom(_)) => self.floating = None,
+            "progress-line" => self.progress_gradient = false,
+            "progress-gradient" => self.progress_gradient = true,
             "progress-top" => self.progress_top = true,
             "progress-bottom" => self.progress_top = false,
             "mode-system" => self.color_mode = ColorMode::System,

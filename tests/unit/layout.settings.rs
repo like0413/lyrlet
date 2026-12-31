@@ -16,18 +16,21 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
         desktop_zoom: 165,
         floating: Some((-1250, 150)),
         width: PanelWidth(325),
-        taskbar_first: true,
+        taskbar_first: false,
         progress_top: true,
+        progress_gradient: true,
         background: BackgroundStyle::Blur,
+        desktop_capsule: false,
+        rotate_cover: false,
         edge_auto_hide: false,
         lyrics_hidden: true,
         lyrics_style: LyricsStyle {
-            alignment: LyricsAlignment::Center,
+            alignment: LyricsAlignment::Left,
             size: 20,
             single: true,
         },
     };
-    assert!(Layout::read(&key).edge_auto_hide);
+    assert_eq!(Layout::read(&key), Layout::default());
     key.set_u32("lyricsCentered", 1)?;
     assert_eq!(
         Layout::read(&key).lyrics_style.alignment,
@@ -44,11 +47,14 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
     assert_eq!(Layout::read(&key), custom);
     key.set_u32("panelOffset", FULL_RANGE + 1)?;
     assert_eq!(Layout::read(&key).position, Auto);
+    key.set_string("progressStyle", "invalid")?;
     key.set_string("progressPosition", "invalid")?;
     key.set_string("position", "center")?;
     key.set_u32("panelWidth", u32::MAX)?;
     key.set_u32("desktopZoom", u32::MAX)?;
     key.set_string("occlusion", "invalid")?;
+    key.set_u32("desktopCapsule", 2)?;
+    key.set_u32("rotateCover", 2)?;
     key.set_u32("edgeAutoHide", 2)?;
     key.set_u32("lyricsHidden", 0)?;
     key.set_u32("lyricsCentered", 2)?;
@@ -99,6 +105,8 @@ fn settings_choices_are_independent() {
     assert_eq!(layout.background, BackgroundStyle::Blur);
     layout.select("background-cover");
     layout.select("auto");
+    layout.select("taskbar");
+    layout.select("lyrics-center");
     assert_eq!(layout, Layout::default());
 }
 
@@ -112,5 +120,19 @@ fn color_mode_follows_system_unless_overridden() {
         layout.select("mode-dark");
         assert!(!layout.color_mode.light(system));
         layout.select("mode-system");
+    }
+}
+
+#[test]
+fn reselecting_position_docks_without_losing_the_saved_offset() {
+    for (position, id) in POSITIONS.into_iter().chain([(Custom(40000), "custom")]) {
+        let mut layout = Layout {
+            position,
+            floating: Some((80, 100)),
+            ..Layout::default()
+        };
+        layout.select(id);
+        assert_eq!(layout.floating, None);
+        assert_eq!(layout.position, position);
     }
 }

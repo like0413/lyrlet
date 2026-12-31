@@ -18,6 +18,7 @@ fn blend_text(dest: &mut [u32], bg: &[u32], mask: &[u32]) {
 #[test]
 fn new_theme_recolors_only_the_existing_line() {
     let mut panel = Panel {
+        width: PanelWidth::clamped(WIDTH as u32),
         height: 48.,
         ..Default::default()
     };
@@ -54,6 +55,7 @@ fn new_theme_recolors_only_the_existing_line() {
 #[test]
 fn progress_only_touches_changed_pixels_and_clears_on_seek_or_track_change() {
     let mut panel = Panel {
+        width: PanelWidth::clamped(WIDTH as u32),
         height: 48.,
         ..Default::default()
     };
@@ -123,6 +125,7 @@ fn integer_blend_matches_full_opacity_for_all_channel_values() {
 #[test]
 fn hover_changes_only_for_interactive_targets() {
     let mut panel = Panel {
+        width: PanelWidth::clamped(WIDTH as u32),
         height: 48.,
         ..Default::default()
     };
@@ -144,6 +147,7 @@ fn hover_changes_only_for_interactive_targets() {
 #[test]
 fn marquee_fades_only_the_glyphs() {
     let mut panel = Panel {
+        width: PanelWidth::clamped(WIDTH as u32),
         height: 48.,
         ..Default::default()
     };
@@ -178,6 +182,7 @@ fn marquee_fades_only_the_glyphs() {
 fn scrolling_keeps_glyphs_rigid() {
     for scale in [1.25_f32, 1., 1.5, 1.75, 2.] {
         let mut panel = Panel {
+            width: PanelWidth::clamped(WIDTH as u32),
             height: 48.,
             ..Default::default()
         };
@@ -446,6 +451,7 @@ fn resizing_reflows_title_controls_and_progress_at_fractional_dpi() {
 #[test]
 fn slider_tracks_pointer_until_release() {
     let mut panel = Panel {
+        width: PanelWidth::clamped(WIDTH as u32),
         height: 48.,
         ..Default::default()
     };
@@ -515,6 +521,7 @@ fn volume_temporarily_replaces_song() {
 #[test]
 fn long_title_scrolls_inside_its_row_and_pauses() {
     let mut panel = Panel {
+        width: PanelWidth::clamped(WIDTH as u32),
         height: 48.,
         ..Default::default()
     };
@@ -603,6 +610,7 @@ fn art(value: u8) -> Update {
 #[test]
 fn background_waits_for_art_and_crossfades_without_a_dark_frame() {
     let mut panel = Panel {
+        width: PanelWidth::clamped(WIDTH as u32),
         height: 48.,
         ..Default::default()
     };
@@ -649,6 +657,7 @@ fn background_waits_for_art_and_crossfades_without_a_dark_frame() {
 #[test]
 fn pause_bars_have_equal_pixel_width() {
     let mut panel = Panel {
+        width: PanelWidth::clamped(WIDTH as u32),
         height: 48.,
         ..Default::default()
     };
@@ -673,6 +682,7 @@ fn pause_bars_have_equal_pixel_width() {
 #[test]
 fn panel_layout_and_controls() {
     let mut panel = Panel {
+        width: PanelWidth::clamped(WIDTH as u32),
         height: 48.,
         ..Default::default()
     };
@@ -861,4 +871,130 @@ fn only_sparse_playback_advances_between_samples() {
     panel.apply(Update::Session(Some(2)));
     assert!(!panel.advance_progress(next));
     assert_eq!(panel.progress, 0.);
+}
+
+#[test]
+fn capsule_rounds_art_and_draws_clockwise_progress_without_changing_preferences() {
+    for scale in [1., 1.25, 2., 3.5] {
+        let mut panel = Panel {
+            height: 48.,
+            capsule: true,
+            progress_gradient: true,
+            ..Default::default()
+        };
+        panel.apply(Update::Art(crate::cover::Cover {
+            theme: None,
+            foreground: RgbaImage::from_pixel(68, 68, Rgba([255, 255, 255, 255])),
+            background: RgbaImage::from_pixel(480, 96, Rgba([0, 0, 0, 255])),
+        }));
+        let mut surface = Surface::new(48., scale).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        surface.render(&mut ctx, &mut panel, false);
+        let corner = |surface: &Surface| {
+            let i = (11. * scale) as usize;
+            let frame = surface.snapshot();
+            frame.pixels[i * frame.width as usize + i] & 255
+        };
+        assert!(corner(&surface) < 20, "scale {scale}");
+        assert!(surface.lyrics_style.single && !panel.lyrics_style.single);
+        let original = surface.snapshot().pixels.clone();
+        panel.progress = 0.25;
+        let [left, top, right, bottom] = surface.progress(&panel).unwrap();
+        let h = surface.snapshot().height;
+        assert!(left >= h / 2 && top < h / 4 && right <= h && bottom <= h.div_ceil(2));
+        assert!(surface.progress(&panel).is_none());
+        panel.progress = 1.;
+        let [left, _, right, bottom] = surface.progress(&panel).unwrap();
+        assert!(left < h / 4 && right <= h && bottom > h * 3 / 4);
+        panel.progress = 0.;
+        surface.progress(&panel).unwrap();
+        assert_eq!(surface.snapshot().pixels, original);
+        panel.capsule = false;
+        surface.render(&mut ctx, &mut panel, true);
+        assert!(!surface.lyrics_style.single);
+        assert!(corner(&surface) > 235);
+    }
+}
+
+#[test]
+fn gradient_fills_height_and_restores_after_capsule_and_seek() {
+    let mut panel = Panel {
+        height: 48.,
+        progress_gradient: true,
+        ..Default::default()
+    };
+    let mut surface = Surface::new(48., 1.25).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    surface.render(&mut ctx, &mut panel, false);
+    let initial = surface.snapshot().pixels.clone();
+    panel.progress = 0.5;
+    assert!(surface.gradient_changed(&panel));
+    surface.render(&mut ctx, &mut panel, false);
+    let half = surface.snapshot().pixels.clone();
+    let width = surface.snapshot().width as usize;
+    for y in [0, surface.snapshot().height as usize - 1] {
+        let edge = y * width + width.div_ceil(2);
+        assert_ne!(half[edge - 2], initial[edge - 2]);
+        assert_ne!(half[edge - 2], half[edge - width / 4]);
+        assert_eq!(half[edge], initial[edge]);
+    }
+    assert!(!surface.gradient_changed(&panel));
+    panel.capsule = true;
+    surface.render(&mut ctx, &mut panel, false);
+    assert_eq!(surface.snapshot().pixels[width / 3], initial[width / 3]);
+    panel.capsule = false;
+    surface.render(&mut ctx, &mut panel, false);
+    assert_eq!(surface.snapshot().pixels, half);
+    panel.progress = 0.;
+    surface.render(&mut ctx, &mut panel, false);
+    assert_eq!(surface.snapshot().pixels, initial);
+}
+
+#[test]
+fn disc_rotates_only_the_cover_and_resumes_from_pause() {
+    let mut panel = Panel {
+        height: 48.,
+        capsule: true,
+        rotate_cover: true,
+        progress: 0.5,
+        ..Default::default()
+    };
+    let mut ctx = Context::new(Theme::dark());
+    let mut surface = Surface::new(48., 1.25).unwrap();
+    let now = Instant::now();
+    panel.apply(Update::Playback(Playback::playing_for_test()));
+    assert_eq!(panel.next_frame_ms(), None);
+    panel.apply(Update::Art(crate::cover::Cover {
+        foreground: RgbaImage::from_fn(128, 128, |x, _| {
+            Rgba([if x < 64 { 255 } else { 0 }, 0, 0, 255])
+        }),
+        background: RgbaImage::from_pixel(480, 96, Rgba([44, 40, 65, 255])),
+        theme: None,
+    }));
+    surface.render_at(&mut ctx, &mut panel, false, now);
+    assert_eq!(panel.next_frame_ms(), Some(30));
+    assert_eq!(panel.scroll_bounds().unwrap().w, COVER_SIZE);
+    let start = surface.snapshot().pixels.clone();
+    let w = surface.snapshot().width as usize;
+    assert_eq!(start[30 * w + 20] >> 16 & 255, 255);
+    surface.render_at(&mut ctx, &mut panel, true, now + Duration::from_secs(5));
+    let quarter = surface.snapshot().pixels.clone();
+    assert_eq!(quarter[40 * w + 20] >> 16 & 255, 0);
+    assert_eq!(quarter[20 * w + 40] >> 16 & 255, 255);
+    for (i, (&a, &b)) in start.iter().zip(&quarter).enumerate() {
+        if !(8..52).contains(&(i % w)) || !(8..52).contains(&(i / w)) {
+            assert_eq!(a, b);
+        }
+    }
+    panel.apply(Update::Playback(Playback::default()));
+    surface.render_at(&mut ctx, &mut panel, false, now + Duration::from_secs(6));
+    assert_eq!(panel.next_frame_ms(), None);
+    panel.apply(Update::Playback(Playback::playing_for_test()));
+    surface.render_at(&mut ctx, &mut panel, false, now + Duration::from_secs(9));
+    assert_eq!(surface.snapshot().pixels, quarter);
+    surface.render_at(&mut ctx, &mut panel, true, now + Duration::from_secs(24));
+    assert_eq!(surface.snapshot().pixels, start);
+    panel.capsule = false;
+    surface.render_at(&mut ctx, &mut panel, false, now + Duration::from_secs(25));
+    assert_eq!(panel.next_frame_ms(), None);
 }

@@ -57,7 +57,7 @@ pub struct PanelWidth(u32);
 
 impl Default for PanelWidth {
     fn default() -> Self {
-        Self(240)
+        Self(268)
     }
 }
 
@@ -87,8 +87,8 @@ impl PanelWidth {
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LyricsAlignment {
-    #[default]
     Left = 0,
+    #[default]
     Center = 1,
 }
 
@@ -109,7 +109,7 @@ impl LyricsStyle {
 impl Default for LyricsStyle {
     fn default() -> Self {
         Self {
-            alignment: LyricsAlignment::Left,
+            alignment: LyricsAlignment::default(),
             size: 14,
             single: false,
         }
@@ -141,7 +141,10 @@ pub struct Layout {
     pub width: PanelWidth,
     pub(crate) taskbar_first: bool,
     pub progress_top: bool,
+    pub progress_gradient: bool,
     pub background: BackgroundStyle,
+    pub desktop_capsule: bool,
+    pub rotate_cover: bool,
     pub edge_auto_hide: bool,
     pub lyrics_style: LyricsStyle,
     pub lyrics_hidden: bool,
@@ -152,12 +155,15 @@ impl Default for Layout {
         Self {
             color_mode: ColorMode::System,
             position: Auto,
-            desktop_zoom: 100,
+            desktop_zoom: 130,
             floating: None,
             width: PanelWidth::default(),
-            taskbar_first: false,
+            taskbar_first: true,
             progress_top: true,
+            progress_gradient: false,
             background: BackgroundStyle::default(),
+            desktop_capsule: true,
+            rotate_cover: true,
             edge_auto_hide: true,
             lyrics_style: LyricsStyle::default(),
             lyrics_hidden: false,
@@ -256,6 +262,7 @@ pub struct Clip {
     pub left: i32,
     pub right: i32,
     pub square_left: bool,
+    pub capsule: bool,
 }
 
 impl Placement {
@@ -263,6 +270,7 @@ impl Placement {
         Clip {
             left: self.left,
             right: self.right,
+            capsule: false,
             square_left: self.x + self.left == 0,
         }
     }

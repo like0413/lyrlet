@@ -1,9 +1,17 @@
 //! 复用离屏画布，合成歌词、标题、进度和过渡帧。
 use super::{
-    BackgroundStyle, DARK_INK, DEFAULT_PROGRESS, FADE, LyricsStyle, Panel, PanelWidth, lyrics,
+    BackgroundStyle, COVER_SIZE, DEFAULT_PROGRESS, FADE, LyricsStyle, Panel, PanelWidth,
+    cover_left, lyrics,
 };
 use cpui::{Context, Offscreen, Rect, Snapshot};
 use std::time::Instant;
+
+struct RingPixel {
+    x: u32,
+    y: u32,
+    turn: f32,
+    coverage: u32,
+}
 
 // 静态面板只在内容或交互变化时重绘。滚动帧只把可见字形叠到原始背景上。
 pub struct Surface {
@@ -11,6 +19,9 @@ pub struct Surface {
     pub(super) scale: f32,
     logical_height: f32,
     pub(super) lyrics_style: LyricsStyle,
+    capsule: bool,
+    ring: Vec<RingPixel>,
+    ring_end: usize,
     transparent: bool,
     pub(super) output: Snapshot,
     pub(super) line_height: u32,
@@ -29,6 +40,9 @@ impl Surface {
             base: Offscreen::new(logical, logical_height, scale)?.with_threads(1),
             logical_height,
             lyrics_style: LyricsStyle::default(),
+            capsule: false,
+            ring: Vec::new(),
+            ring_end: 0,
             transparent: false,
             line_height: (2. * scale).round().max(1.) as u32,
             line_width: 0,
@@ -73,8 +87,11 @@ impl Surface {
         let changed = visible != panel.show_lyrics;
         let width = panel.width.pixels(self.scale) as u32;
         let transparent = panel.background != BackgroundStyle::Cover;
-        let mut retargeted = self.lyrics_style != panel.lyrics_style;
-        self.lyrics_style = panel.lyrics_style;
+        let mut style = panel.lyrics_style;
+        style.single |= panel.capsule;
+        let mut retargeted = self.lyrics_style != style || self.capsule != panel.capsule;
+        self.lyrics_style = style;
+        self.capsule = panel.capsule;
         if transparent != self.transparent {
             self.base = self.target(transparent).ok()?;
             self.transparent = transparent;
@@ -82,7 +99,8 @@ impl Surface {
             self.line_width = 0;
             retargeted = true;
         }
-        if self.volume
+        if retargeted
+            || self.volume
             || panel.volume.is_some()
             || width != self.output.width
             || (!panel.transitioning && !changed)
@@ -98,7 +116,10 @@ impl Surface {
             && self.output.width == width
             && !retargeted
             && !changed
-            && (visible
+            && ((panel.rotating_cover()
+                && panel.marquee.interval_ms.is_none()
+                && self.transition.is_none())
+                || visible
                 || panel.marquee.mask.is_some()
                 || (self.transition.is_some() && panel.marquee.interval_ms.is_none()));
         let left = panel.text_left();
@@ -132,8 +153,14 @@ impl Surface {
                 self.output.pixels.extend_from_slice(&row[..width]);
             }
             self.line_width = 0;
-            self.progress(panel);
+            self.ring_end = 0;
+            if panel.progress_gradient && !self.capsule {
+                self.line_width = panel.progress_pixels(self.output.width);
+            } else {
+                self.progress(panel);
+            }
         }
+        panel.paint_disc(now, self.scale, self.base.snapshot(), &mut self.output);
         let m = &panel.marquee;
         let ink = panel.ink_rgb();
         if visible && let Some(view) = &mut panel.lyrics {
@@ -190,13 +217,81 @@ impl Surface {
         damage
     }
 
+    // 渐变位于前景下方，终点移动一个物理像素后才需要更新底图。
+    pub fn gradient_changed(&self, panel: &Panel) -> bool {
+        panel.progress_gradient
+            && !panel.capsule
+            && panel.volume.is_none()
+            && panel.progress_pixels(self.output.width) != self.line_width
+    }
+
+    // 画布的 DPI 和高度固定。只在首次绘制时计算圆环覆盖率和从十二点起的顺时针角度。
+    fn ring_progress(&mut self, panel: &Panel) -> Option<[u32; 4]> {
+        let h = self.output.height;
+        if self.ring.is_empty() {
+            let cy = h as f32 * 0.5;
+            let cx = (cover_left(panel.height) + COVER_SIZE * 0.5) * self.scale;
+            let radius = ((COVER_SIZE * 0.5 + 2.5) * self.scale).min(cy - self.scale);
+            for y in 0..h {
+                for x in 0..h.min(self.output.width) {
+                    let dx = x as f32 + 0.5 - cx;
+                    let dy = y as f32 + 0.5 - cy;
+                    let distance = (dx.hypot(dy) - radius).abs();
+                    let coverage =
+                        ((self.scale + 0.5 - distance).clamp(0., 1.) * 255.).round() as u32;
+                    if coverage > 0 {
+                        let turn =
+                            dx.atan2(-dy).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+                        self.ring.push(RingPixel {
+                            x,
+                            y,
+                            turn,
+                            coverage,
+                        });
+                    }
+                }
+            }
+            self.ring.sort_unstable_by(|a, b| a.turn.total_cmp(&b.turn));
+        }
+        let old = self.ring_end;
+        let end = self
+            .ring
+            .partition_point(|p| p.turn < panel.progress as f32);
+        if old == end {
+            return None;
+        }
+        let base = self.base.snapshot();
+        let color = 0xff000000 | panel.progress_color();
+        let mut bounds = [self.output.width, h, 0, 0];
+        for p in &self.ring[old.min(end)..old.max(end)] {
+            let bg = base.pixels[(p.y * base.width + p.x) as usize];
+            self.output.pixels[(p.y * self.output.width + p.x) as usize] = if end > old {
+                lyrics::lerp(bg, color, p.coverage)
+            } else {
+                bg
+            };
+            bounds[0] = bounds[0].min(p.x);
+            bounds[1] = bounds[1].min(p.y);
+            bounds[2] = bounds[2].max(p.x + 1);
+            bounds[3] = bounds[3].max(p.y + 1);
+        }
+        self.ring_end = end;
+        Some(bounds)
+    }
+
     // 只改动线段增减的像素。向后跳转时从静态底图恢复，避免残留。
     pub fn progress(&mut self, panel: &Panel) -> Option<[u32; 4]> {
         if panel.volume.is_some() {
             return None;
         }
         let stride = self.output.width;
-        let width = (panel.progress * f64::from(stride)).round() as u32;
+        if self.capsule {
+            return self.ring_progress(panel);
+        }
+        if panel.progress_gradient {
+            return None;
+        }
+        let width = panel.progress_pixels(stride);
         let old = self.line_width;
         if old == width {
             return None;
@@ -209,12 +304,7 @@ impl Surface {
         } else {
             self.output.height - height
         };
-        let theme = panel.theme.unwrap_or(DEFAULT_PROGRESS);
-        let color = if panel.light_theme() {
-            lyrics::blend(theme, DARK_INK, 96)
-        } else {
-            theme
-        };
+        let color = panel.progress_color();
         for row in y..y + height {
             let range = (row * stride + left) as usize..(row * stride + right) as usize;
             if width > old {
