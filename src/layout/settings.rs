@@ -74,6 +74,7 @@ impl Layout {
         };
         // 旧版未保存该项，沿用贴边自动隐藏。
         layout.edge_auto_hide = key.get_u32("edgeAutoHide").unwrap_or(1) != 0;
+        layout.lyrics_centered = key.get_u32("lyricsCentered").unwrap_or(0) == 1;
         layout.lyrics_hidden = key.get_u32("lyricsHidden").unwrap_or(0) == 1;
         if let Ok(value) = key.get_string("progressPosition") {
             layout.progress_top = value != "bottom";
@@ -106,6 +107,7 @@ impl Layout {
                 .unwrap_or_default(),
         )?;
         key.set_u32("edgeAutoHide", u32::from(self.edge_auto_hide))?;
+        key.set_u32("lyricsCentered", u32::from(self.lyrics_centered))?;
         key.set_u32("lyricsHidden", u32::from(self.lyrics_hidden))?;
         key.set_u32("desktopZoom", self.desktop_zoom)?;
         key.set_u32("panelWidth", self.width.0)?;
@@ -180,6 +182,12 @@ impl Layout {
                         menu.item(TrayItem::new(*id, *label).checked(self.background == *style))
                     }),
             )
+            .submenu(
+                "歌词对齐",
+                TrayMenu::new()
+                    .item(TrayItem::new("lyrics-left", "左对齐").checked(!self.lyrics_centered))
+                    .item(TrayItem::new("lyrics-center", "居中").checked(self.lyrics_centered)),
+            )
             .item(TrayItem::new("edge-auto-hide", "贴边自动隐藏").checked(self.edge_auto_hide))
             .item(TrayItem::new("lyrics", "显示歌词").checked(!self.lyrics_hidden))
     }
@@ -187,6 +195,8 @@ impl Layout {
     pub fn select(&mut self, id: &str) {
         match id {
             "edge-auto-hide" => self.edge_auto_hide = !self.edge_auto_hide,
+            "lyrics-left" => self.lyrics_centered = false,
+            "lyrics-center" => self.lyrics_centered = true,
             "lyrics" => self.lyrics_hidden = !self.lyrics_hidden,
             "lock-position" => self.locks.position = !self.locks.position,
             "lock-width" => self.locks.width = !self.locks.width,

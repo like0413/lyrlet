@@ -20,6 +20,7 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
         background: BackgroundStyle::Blur,
         edge_auto_hide: false,
         lyrics_hidden: true,
+        lyrics_centered: true,
         locks: DragLocks {
             position: true,
             width: false,
@@ -52,6 +53,7 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
     key.set_string("occlusion", "invalid")?;
     key.set_u32("edgeAutoHide", 2)?;
     key.set_u32("lyricsHidden", 0)?;
+    key.set_u32("lyricsCentered", 2)?;
     key.set_u32("positionLocked", 2)?;
     key.set_u32("widthLocked", 2)?;
     key.set_string("backgroundStyle", "invalid")?;
@@ -79,6 +81,10 @@ fn menu_choices_are_independent() {
     assert!(layout.lyrics_hidden);
     layout.select("lyrics");
     assert!(!layout.lyrics_hidden);
+    layout.select("lyrics-center");
+    assert!(layout.lyrics_centered);
+    layout.select("lyrics-left");
+    assert!(!layout.lyrics_centered);
     layout.select("lock-position");
     assert!(layout.locks.position && !layout.locks.width);
     layout.select("lock-width");

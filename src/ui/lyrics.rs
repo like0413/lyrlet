@@ -141,6 +141,7 @@ impl View {
             return None;
         }
         let mut canvas = Canvas {
+            centered: surface.lyrics_centered,
             output,
             x,
             width,
@@ -189,7 +190,8 @@ impl View {
             canvas.bottom = (end.max(0) as usize).clamp(top, bottom);
             if offset == scroll {
                 let x = scroll as f32 / SUBPIXELS as f32;
-                let column = |p: f32| (p as usize).min(width);
+                let inset = canvas.inset(rows.primary.width);
+                let column = |p: f32| (inset + p as usize).min(width);
                 canvas.columns = if mark == last {
                     0..0
                 } else {
@@ -435,6 +437,7 @@ impl<'a> MaskLine<'a> {
 }
 
 struct Canvas<'a> {
+    centered: bool,
     output: &'a mut Snapshot,
     x: usize,
     width: usize,
@@ -449,6 +452,15 @@ struct Canvas<'a> {
 }
 
 impl Canvas<'_> {
+    // 以封面右侧的歌词区域为基准。超长行从左侧开始滚动。
+    fn inset(&self, text_width: usize) -> usize {
+        if self.centered {
+            self.width.saturating_sub(text_width) / 2
+        } else {
+            0
+        }
+    }
+
     fn reset(&mut self, base: &Snapshot) {
         let x = self.x + self.columns.start;
         let count = self.columns.len();
@@ -479,6 +491,7 @@ impl Canvas<'_> {
         let mix = |a: f32, b: f32| a + (b - a) * t;
         let width = mix(small.width as f32, large.width as f32);
         let count = (width.ceil() as usize).min(self.width);
+        let inset = self.inset(count);
         let height = (small.pixels.len() / small.width) as f32;
         let center = mix(self.origin(small, ARTIST_TOP), self.origin(large, target)) + height * 0.5;
         let size = mix(ARTIST_SIZE, TITLE_SIZE);
@@ -488,7 +501,7 @@ impl Canvas<'_> {
             let dy = (y as f32 + 0.5 - center) / size;
             let a = MaskLine::new(small, width, height * 0.5 + dy * ARTIST_SIZE - 0.5);
             let b = MaskLine::new(large, width, height * 0.5 + dy * TITLE_SIZE - 0.5);
-            let start = y * self.output.width as usize + self.x;
+            let start = y * self.output.width as usize + self.x + inset;
             for (x, out) in self.output.pixels[start..start + count]
                 .iter_mut()
                 .enumerate()
@@ -525,8 +538,10 @@ impl Canvas<'_> {
         let scroll = (scroll_units / SUBPIXELS) as usize;
         let phase = scroll_units % SUBPIXELS;
         let count = self.width.min(row.width - scroll);
-        let left = self.columns.start;
-        let right = count.min(self.columns.end);
+        // 脏区使用画布坐标，字形蒙版和高亮进度使用行内坐标。
+        let inset = self.inset(row.width);
+        let left = self.columns.start.saturating_sub(inset);
+        let right = count.min(self.columns.end.saturating_sub(inset));
         if left >= right {
             return;
         }
@@ -560,7 +575,7 @@ impl Canvas<'_> {
         let end = (self.bottom as i32 - y0).max(0) as usize;
         for dy in first..end.min(height + usize::from(fraction > 0.)) {
             let dest_y = (y0 + dy as i32) as usize;
-            let start = dest_y * self.output.width as usize + self.x;
+            let start = dest_y * self.output.width as usize + self.x + inset;
             let dst = &mut self.output.pixels[start + left..start + right];
             let start = dy * row.width + scroll + left;
             if phase != 0 {

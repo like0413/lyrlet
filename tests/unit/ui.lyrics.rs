@@ -199,6 +199,7 @@ fn fractional_shift_preserves_coverage_and_settles_on_exact_pixels() {
         output.pixels.clear();
         output.pixels.resize(48 * 12, 0xff000000);
         Canvas {
+            centered: false,
             output,
             x: 0,
             width: 12,
@@ -237,6 +238,7 @@ fn horizontal_scroll_moves_both_scanlines_together_and_stops_at_last_pixel() {
         output.pixels.clear();
         output.pixels.resize(48 * 16, 0xff000000);
         Canvas {
+            centered: false,
             output,
             x: 0,
             width: 16,
@@ -397,9 +399,13 @@ fn rejects_invalid_lines_and_degrades_bad_syllables() {
 
 #[test]
 fn partial_updates_match_full_redraw_and_cover_every_changed_pixel() {
-    for scale in [1., 1.25, 1.5, 2.] {
+    for (scale, lyrics_centered) in [1., 1.25, 1.5, 1.95, 2.]
+        .into_iter()
+        .flat_map(|scale| [(scale, false), (scale, true)])
+    {
         let mut ctx = Context::new(cpui::Theme::dark());
         let mut panel = Panel {
+            lyrics_centered,
             height: 48.,
             width: PanelWidth::clamped(190),
             ..Default::default()
@@ -767,4 +773,46 @@ fn sparse_progress_keeps_lyrics_between_polls() {
         surface.render_at(&mut ctx, &mut panel, false, start + Duration::from_secs(16));
         assert!(!panel.show_lyrics);
     }
+}
+
+#[test]
+fn switching_alignment_centers_each_line_and_restores_left_frame() {
+    let mut ctx = Context::new(cpui::Theme::dark());
+    let mut panel = Panel {
+        height: 48.,
+        ..Default::default()
+    };
+    let mut surface = Surface::new(48., 1.25).unwrap();
+    let mut sheet = fixture();
+    sheet.lines[0].translation = Some("较长的翻译文字".into());
+    let start = Instant::now();
+    panel.apply(Update::Playback(Playback::playing_for_test()));
+    panel.apply(Update::Lyrics(Some(sheet)));
+    panel.apply(Update::Progress(Timeline {
+        sampled_at: start,
+        position_ms: 0.,
+        duration_ms: 100000,
+    }));
+    let now = start + Duration::from_millis(350);
+    surface.render_at(&mut ctx, &mut panel, false, start);
+    surface.render_at(&mut ctx, &mut panel, false, now);
+    let left = surface.snapshot().pixels.clone();
+    panel.lyrics_centered = true;
+    surface.render_at(&mut ctx, &mut panel, true, now);
+    let frame = surface.snapshot();
+    let width = frame.width as usize;
+    let x = (panel.text_left() * surface.scale).round() as usize;
+    let end = width - (RIGHT_PAD * surface.scale).round() as usize;
+    for rows in [6..29, 32..54] {
+        let visible = |i: usize| {
+            rows.clone()
+                .any(|y| frame.pixels[y * width + i] & 255 > 100)
+        };
+        let first = (x..end).find(|&i| visible(i)).unwrap();
+        let last = (x..end).rfind(|&i| visible(i)).unwrap();
+        assert!((first - x).abs_diff(end - 1 - last) <= 4);
+    }
+    panel.lyrics_centered = false;
+    surface.render_at(&mut ctx, &mut panel, true, now);
+    assert!(left == surface.snapshot().pixels);
 }

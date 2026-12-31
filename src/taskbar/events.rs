@@ -85,6 +85,7 @@ pub(super) fn pump(
 ) -> Result<()> {
     let mut panel = Panel::default();
     panel.progress_top = desktop.layout.progress_top;
+    panel.lyrics_centered = desktop.layout.lyrics_centered;
     panel.locks = desktop.layout.locks;
     panel.background = desktop.layout.background;
     panel.system_light = system_light_theme();
@@ -288,6 +289,7 @@ pub(super) fn pump(
                     }
                     let previous_light = panel.light_theme();
                     panel.progress_top = desktop.layout.progress_top;
+                    panel.lyrics_centered = desktop.layout.lyrics_centered;
                     panel.locks = desktop.layout.locks;
                     panel.set_background(desktop.layout.background);
                     if previous_light != panel.light_theme() {

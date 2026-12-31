@@ -101,6 +101,7 @@ pub struct Layout {
     pub progress_top: bool,
     pub background: BackgroundStyle,
     pub edge_auto_hide: bool,
+    pub lyrics_centered: bool,
     pub lyrics_hidden: bool,
     pub locks: DragLocks,
 }
@@ -116,6 +117,7 @@ impl Default for Layout {
             progress_top: true,
             background: BackgroundStyle::default(),
             edge_auto_hide: true,
+            lyrics_centered: false,
             lyrics_hidden: false,
             locks: DragLocks::default(),
         }
