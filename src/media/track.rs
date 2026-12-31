@@ -48,7 +48,8 @@ impl TrackReader {
             .estimated_playback()
             .filter(|p| p.playing)
             // 时间轴和播放事件仍会立即校准，定时读取仅用于兜底。
-            .map(|_| Instant::now() + Duration::from_secs(3));
+            .and_then(|p| p.poll_interval())
+            .map(|interval| Instant::now() + interval);
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {

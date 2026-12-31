@@ -42,6 +42,12 @@ pub struct Playback {
     toggle: bool,
 }
 
+impl Playback {
+    pub fn poll_interval(self) -> Option<Duration> {
+        self.extrapolate.then_some(Duration::from_secs(3))
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Timeline {
     pub position_ms: f64,

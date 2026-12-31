@@ -461,13 +461,13 @@ impl Panel {
                 self.progress = sample.fraction();
                 self.timeline = Some(sample);
                 if let Some(view) = &mut self.lyrics {
-                    self.lyrics_dirty |= view.sync(sample, self.playback.rate_milli);
+                    self.lyrics_dirty |= view.sync(sample, self.playback);
                 }
             }
             Update::Lyrics(sheet) => {
                 self.lyrics = sheet.map(|sheet| Box::new(lyrics::View::new(sheet)));
                 if let (Some(view), Some(sample)) = (&mut self.lyrics, self.timeline) {
-                    view.sync(sample, self.playback.rate_milli);
+                    view.sync(sample, self.playback);
                 }
             }
             Update::Playback(playback) => {
@@ -480,7 +480,7 @@ impl Panel {
                 }
                 self.playback = playback;
                 if let (Some(view), Some(sample)) = (&mut self.lyrics, self.timeline) {
-                    view.sync(sample, playback.rate_milli);
+                    view.sync(sample, playback);
                 }
             }
         }

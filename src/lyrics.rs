@@ -1,6 +1,6 @@
 //! 播放器无关的歌词与时钟。所有时间均从曲目开头起算，单位为毫秒。
 use crate::media::Timeline;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub struct Sheet {
     pub duration_ms: u64,
@@ -91,6 +91,7 @@ impl Sheet {
 
 #[derive(Default)]
 pub struct Clock {
+    pub poll_interval: Duration,
     anchor: Option<Timeline>,
     rate: f64,
 }
@@ -105,14 +106,15 @@ impl Clock {
     }
     pub fn position(&self, now: Instant) -> Option<u64> {
         let sample = self.anchor?;
-        let elapsed = now
-            .saturating_duration_since(sample.sampled_at)
-            .as_secs_f64();
-        // QQ 音乐通常每 300ms 左右推送一次。失联时停止推演。
-        if elapsed > 2. {
+        let elapsed = now.saturating_duration_since(sample.sampled_at);
+        // 推送型播放器允许两秒失联，定时校准的播放器从下次预期采样时刻开始计时。
+        if elapsed > self.poll_interval + Duration::from_secs(2) {
             return None;
         }
-        Some(((sample.position_ms + elapsed * 1000. * self.rate) as u64).min(sample.duration_ms))
+        Some(
+            ((sample.position_ms + elapsed.as_secs_f64() * 1000. * self.rate) as u64)
+                .min(sample.duration_ms),
+        )
     }
 
     pub fn sync(&mut self, mut sample: Timeline, rate: f64, expected: u64) -> bool {

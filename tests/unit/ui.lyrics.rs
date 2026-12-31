@@ -729,3 +729,41 @@ fn long_line_has_visible_tail_beyond_canvas() {
             .any(|r| r[row.width - 10..].iter().any(|&v| v != 0))
     );
 }
+
+#[test]
+fn sparse_progress_keeps_lyrics_between_polls() {
+    for scale in [1.25, 1.95] {
+        let mut ctx = Context::new(cpui::Theme::dark());
+        let mut panel = Panel {
+            height: 48.,
+            ..Default::default()
+        };
+        let mut surface = Surface::new(48., scale).unwrap();
+        let mut playback = Playback::playing_for_test();
+        playback.extrapolate = true;
+        panel.apply(Update::Playback(playback));
+        let start = Instant::now();
+        for n in 0..4 {
+            let elapsed = Duration::from_millis(n * 3100);
+            panel.apply(Update::Progress(Timeline {
+                sampled_at: start + elapsed,
+                position_ms: elapsed.as_millis() as f64,
+                duration_ms: 100000,
+            }));
+            if n == 0 {
+                panel.apply(Update::Lyrics(Some(fixture())));
+            }
+            for delay in [0, 2001, 2500, 3099] {
+                surface.render_at(
+                    &mut ctx,
+                    &mut panel,
+                    false,
+                    start + elapsed + Duration::from_millis(delay),
+                );
+                assert!(panel.show_lyrics, "scale={scale} poll={n} delay={delay}");
+            }
+        }
+        surface.render_at(&mut ctx, &mut panel, false, start + Duration::from_secs(16));
+        assert!(!panel.show_lyrics);
+    }
+}

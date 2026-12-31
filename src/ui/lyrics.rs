@@ -32,10 +32,13 @@ impl View {
         }
     }
 
-    pub fn sync(&mut self, sample: Timeline, rate: u32) -> bool {
-        let jump = self
-            .clock
-            .sync(sample, rate as f64 / 1000., self.sheet.duration_ms);
+    pub fn sync(&mut self, sample: Timeline, playback: Playback) -> bool {
+        self.clock.poll_interval = playback.poll_interval().unwrap_or_default();
+        let jump = self.clock.sync(
+            sample,
+            playback.rate_milli as f64 / 1000.,
+            self.sheet.duration_ms,
+        );
         if jump && let Some(rows) = &mut self.rows {
             rows.last = None;
             rows.previous = None;
