@@ -345,7 +345,6 @@ impl Window {
         let grip = if panel.showing_volume() {
             None
         } else if let Some(f) = &self.float
-            && !panel.locks.width
             && let Some((left, top)) = layout::Corner::hit(local, size, self.desktop_dpi)
         {
             let (x, y) = f.position;
@@ -365,14 +364,8 @@ impl Window {
                 panel.width,
             )
         } else {
-            self.monitor.drag_at(
-                local,
-                panel.height,
-                msg.pt.x,
-                panel.width,
-                self.scale,
-                panel.locks,
-            )
+            self.monitor
+                .drag_at(local, panel.height, msg.pt.x, panel.width, self.scale)
         };
         if msg.message == WM_MOUSEMOVE {
             let cursor = match self.drag.or(grip.filter(|_| !ctx.input.down)) {
@@ -428,7 +421,8 @@ impl Window {
                             floating::Placement::Released,
                         )?;
                     } else if drag.moving() {
-                        self.monitor.end_move(self.hwnd, drag, self.scale)?;
+                        self.monitor
+                            .place(self.hwnd, panel.width.pixels(self.scale), false)?;
                     }
                     return Ok(true);
                 }
@@ -602,7 +596,7 @@ pub fn run(single: cpui_desktop::SingleInstance) -> Result<()> {
 }
 
 // CPUI 离屏目标默认使用灰度抗锯齿；面板按物理像素一比一输出。
-fn system_light_theme() -> bool {
+pub(crate) fn system_light_theme() -> bool {
     let Ok(key) = windows_registry::CURRENT_USER
         .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
     else {

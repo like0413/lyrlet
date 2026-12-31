@@ -128,7 +128,6 @@ fn hover_changes_only_for_interactive_targets() {
     };
     panel.playback.enabled = [true, false, true];
     assert_eq!(panel.hover_target(Some((7., 24.))), None);
-    panel.locks.position = true;
     for x in [7., 20., 70., 120., 185., 238.] {
         assert_eq!(panel.hover_target(Some((x, 24.))), None);
     }
@@ -231,31 +230,12 @@ fn scrolling_keeps_glyphs_rigid() {
 }
 
 #[test]
-fn cover_layout_does_not_change_when_position_is_locked() {
-    let mut panel = Panel {
-        height: 48.,
-        ..Default::default()
-    };
-    let mut ctx = Context::new(Theme::dark());
-    let mut surface = Surface::new(48., 1.25).unwrap();
-    ctx.input.pointer = Some((7., 24.));
-    surface.render(&mut ctx, &mut panel, false);
-    let before = surface.snapshot().pixels.clone();
-    panel.locks.position = true;
-    surface.render(&mut ctx, &mut panel, false);
-    assert_eq!(surface.snapshot().pixels, before);
-}
-
-#[test]
 fn cover_has_equal_margins() {
     for (height, scale) in [(40., 1.), (48., 1.25), (48., 1.5), (52., 2.)] {
         let mut panel = Panel {
             height,
             ..Default::default()
         };
-        let right = panel.text_left() + panel.text_width();
-        panel.locks.position = true;
-        assert_eq!(panel.text_left() + panel.text_width(), right);
         panel.apply(Update::Art(crate::cover::Cover {
             theme: None,
             foreground: RgbaImage::from_pixel(68, 68, Rgba([255, 255, 255, 255])),
@@ -277,7 +257,7 @@ fn cover_has_equal_margins() {
 }
 
 #[test]
-fn only_transparent_background_follows_the_system_theme() {
+fn cover_keeps_light_ink_while_other_backgrounds_follow_color_mode() {
     let render = |background, system_light| {
         let mut panel = Panel {
             height: 48.,
@@ -308,7 +288,6 @@ fn only_transparent_background_follows_the_system_theme() {
             .collect()
     };
 
-    // 封面渐变与背景模糊保持当前的浅色前景，不随系统主题变化。
     let cover_dark = render(BackgroundStyle::Cover, false);
     let cover_light = render(BackgroundStyle::Cover, true);
     assert_eq!(cover_dark, cover_light);
@@ -316,9 +295,9 @@ fn only_transparent_background_follows_the_system_theme() {
 
     let blur_dark = render(BackgroundStyle::Blur, false);
     let blur_light = render(BackgroundStyle::Blur, true);
-    assert_eq!(blur_dark, blur_light);
+    assert_ne!(blur_dark, blur_light);
     assert!(blur_dark.iter().any(|p| p >> 24 > 0 && p >> 24 < 255));
-    assert_eq!(ink(&blur_light, 0).into_iter().max(), Some(255));
+    assert_eq!(ink(&blur_dark, 0).into_iter().max(), Some(255));
 
     // 透明背景在深色系统使用浅色字，在浅色系统使用深色字。
     let transparent_dark = render(BackgroundStyle::Transparent, false);
@@ -465,17 +444,12 @@ fn resizing_reflows_title_controls_and_progress_at_fractional_dpi() {
 }
 
 #[test]
-fn slider_tracks_pointer_until_release_even_when_layout_locked() {
+fn slider_tracks_pointer_until_release() {
     let mut panel = Panel {
         height: 48.,
-        locks: DragLocks {
-            position: true,
-            width: true,
-        },
         ..Default::default()
     };
     panel.apply(Update::Session(Some(1)));
-    assert!(panel.locks.position);
     assert!(!panel.slider_hit(117., 24.));
     panel.apply(Update::Volume {
         percent: 70,
@@ -845,13 +819,12 @@ fn cover_cost() {
 }
 
 #[test]
-fn tall_locked_panel_keeps_text_inside_bounds() {
+fn tall_panel_keeps_text_inside_bounds() {
     let mut panel = Panel {
         height: 144.,
         width: PanelWidth::clamped(190),
         ..Default::default()
     };
-    panel.locks.position = true;
     panel.apply(Update::Track("test".repeat(15), "artist".into()));
     assert!(panel.text_width() > 0.);
     let mut target = Surface::new(panel.height, 1.).unwrap();

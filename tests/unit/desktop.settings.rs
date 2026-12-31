@@ -1,0 +1,147 @@
+use super::*;
+use cpui_desktop::{Acquired, SingleInstance};
+
+#[test]
+#[ignore = "在 Windows 桌面短暂显示设置窗口，不写入用户配置"]
+fn settings_window_smoke() -> Result<()> {
+    let Acquired::Held(instance) =
+        SingleInstance::acquire(&format!("lyrlet.settings.test.{}", std::process::id())).unwrap()
+    else {
+        panic!()
+    };
+    let wake = Waker::new(|| {});
+    let mut desktop = Desktop {
+        instance,
+        wake: wake.clone(),
+        updater: crate::update::Updater::new(wake),
+        tray: None,
+        tray_retry: None,
+        enabled: true,
+        layout: Layout::default(),
+    };
+    let handle = || WINDOW.with_borrow(|s| s.as_ref().unwrap().hwnd);
+    show(&desktop)?;
+    let hwnd = handle();
+    show(&desktop)?;
+    assert_eq!(handle(), hwnd);
+    let paint = || unsafe {
+        let _ = UpdateWindow(hwnd);
+    };
+    let click = |x: f32, y: f32| {
+        paint();
+        let point = WINDOW.with_borrow(|s| {
+            let w = s.as_ref().unwrap();
+            let x = (x * w.scale) as isize;
+            let y = (y * w.scale) as isize;
+            LPARAM(x | (y << 16))
+        });
+        unsafe {
+            SendMessageW(hwnd, WM_LBUTTONDOWN, None, Some(point));
+            SendMessageW(hwnd, WM_LBUTTONUP, None, Some(point));
+        }
+        paint();
+    };
+    paint();
+    let preview = |name: &str| {
+        if std::env::var_os("LYRLET_SETTINGS_PREVIEW").is_some() {
+            // 等待 CPUI 标签页切换动画结束后再截图。
+            for _ in 0..24 {
+                std::thread::sleep(std::time::Duration::from_millis(16));
+                WINDOW.with_borrow(|s| s.as_ref().unwrap().refresh());
+                paint();
+            }
+            WINDOW.with_borrow(|s| {
+                let snap = s.as_ref().unwrap().renderer.snapshot();
+                let image = image::RgbImage::from_fn(snap.width, snap.height, |x, y| {
+                    let c = snap.pixels[(y * snap.width + x) as usize];
+                    image::Rgb([(c >> 16) as u8, (c >> 8) as u8, c as u8])
+                });
+                image.save(format!("target/settings-{name}.png")).unwrap();
+            });
+        }
+    };
+    preview("preview");
+    let hit = |x: f32, y: f32| unsafe {
+        let scale = WINDOW.with_borrow(|s| s.as_ref().unwrap().scale);
+        let mut p = POINT {
+            x: (x * scale) as i32,
+            y: (y * scale) as i32,
+        };
+        let _ = ClientToScreen(hwnd, &mut p);
+        SendMessageW(
+            hwnd,
+            WM_NCHITTEST,
+            None,
+            Some(LPARAM((p.x as u16 as isize) | ((p.y as isize) << 16))),
+        )
+        .0
+    };
+    assert_eq!(hit(222., 20.), HTCAPTION as isize);
+    assert_eq!(hit(356., 20.), HTCLIENT as isize);
+    for x in [103., 161., 219., 277.] {
+        assert_eq!(hit(x, 64.), HTCLIENT as isize);
+    }
+    click(321., 423.);
+    assert!(
+        matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="edge-auto-hide")
+    );
+    click(219., 64.);
+    preview("lyrics");
+    click(321., 180.);
+    assert!(
+        matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="lyrics-center")
+    );
+    desktop.layout.lyrics_style.alignment = crate::layout::LyricsAlignment::Center;
+    sync(&desktop);
+    paint();
+    preview("center");
+    click(281., 235.);
+    assert!(
+        matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="lyrics-single")
+    );
+    click(328., 290.);
+    assert!(matches!(take_events().as_slice(), [Event::LyricsSize(15)]));
+    click(280., 290.);
+    WINDOW.with_borrow_mut(|s| s.as_mut().unwrap().ctx.input.push_key(Key::SelectAll));
+    unsafe {
+        for digit in b"20" {
+            SendMessageW(hwnd, WM_CHAR, Some(WPARAM(*digit as usize)), None);
+        }
+    }
+    assert!(matches!(take_events().last(), Some(Event::LyricsSize(20))));
+    desktop.layout.select("lyrics-single");
+    desktop.layout.lyrics_style.size = 20;
+    sync(&desktop);
+    paint();
+    preview("single");
+    click(323., 235.);
+    assert!(
+        matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="lyrics-double")
+    );
+    click(277., 64.);
+    preview("about");
+    click(243., 277.);
+    assert!(matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="github"));
+    click(103., 64.);
+    preview("general");
+    click(321., 125.);
+    assert!(
+        matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="mode-light")
+    );
+    desktop.layout.select("mode-light");
+    sync(&desktop);
+    paint();
+    preview("light");
+    click(321., 180.);
+    assert!(
+        matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="startup")
+    );
+    unsafe {
+        SendMessageW(hwnd, WM_CLOSE, None, None);
+    }
+    assert!(WINDOW.with_borrow(Option::is_none));
+    show(&desktop)?;
+    drop(desktop);
+    assert!(WINDOW.with_borrow(Option::is_none));
+    Ok(())
+}

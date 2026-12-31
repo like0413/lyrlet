@@ -1,5 +1,7 @@
 //! 复用离屏画布，合成歌词、标题、进度和过渡帧。
-use super::{BackgroundStyle, DARK_INK, DEFAULT_PROGRESS, FADE, Panel, PanelWidth, lyrics};
+use super::{
+    BackgroundStyle, DARK_INK, DEFAULT_PROGRESS, FADE, LyricsStyle, Panel, PanelWidth, lyrics,
+};
 use cpui::{Context, Offscreen, Rect, Snapshot};
 use std::time::Instant;
 
@@ -8,7 +10,7 @@ pub struct Surface {
     pub(super) base: Offscreen,
     pub(super) scale: f32,
     logical_height: f32,
-    pub(super) lyrics_centered: bool,
+    pub(super) lyrics_style: LyricsStyle,
     transparent: bool,
     pub(super) output: Snapshot,
     pub(super) line_height: u32,
@@ -26,7 +28,7 @@ impl Surface {
             scale,
             base: Offscreen::new(logical, logical_height, scale)?.with_threads(1),
             logical_height,
-            lyrics_centered: false,
+            lyrics_style: LyricsStyle::default(),
             transparent: false,
             line_height: (2. * scale).round().max(1.) as u32,
             line_width: 0,
@@ -71,8 +73,8 @@ impl Surface {
         let changed = visible != panel.show_lyrics;
         let width = panel.width.pixels(self.scale) as u32;
         let transparent = panel.background != BackgroundStyle::Cover;
-        let mut retargeted = self.lyrics_centered != panel.lyrics_centered;
-        self.lyrics_centered = panel.lyrics_centered;
+        let mut retargeted = self.lyrics_style != panel.lyrics_style;
+        self.lyrics_style = panel.lyrics_style;
         if transparent != self.transparent {
             self.base = self.target(transparent).ok()?;
             self.transparent = transparent;

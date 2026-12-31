@@ -1,6 +1,8 @@
 mod lyrics;
 mod surface;
-use crate::layout::{BackgroundStyle, COVER_SIZE, DragLocks, PanelWidth, cover_left};
+use crate::layout::{
+    BackgroundStyle, COVER_SIZE, LyricsAlignment, LyricsStyle, PanelWidth, cover_left,
+};
 use crate::media::{Action, Playback, Update};
 use cpui::{App, Bitmap, Color, FillRule, Font, FontWeight, Frame, Painter, Path, Rect, Ui};
 use cpui::{Snapshot, TextAntialias};
@@ -239,8 +241,7 @@ pub struct Panel {
     pub width: PanelWidth,
     pub moving: bool,
     pub resizing: bool,
-    pub locks: DragLocks,
-    pub lyrics_centered: bool,
+    pub lyrics_style: LyricsStyle,
     pub progress_top: bool,
     pub background: BackgroundStyle,
     pub system_light: bool,
@@ -270,8 +271,7 @@ impl Default for Panel {
             width: PanelWidth::default(),
             moving: false,
             resizing: false,
-            locks: DragLocks::default(),
-            lyrics_centered: false,
+            lyrics_style: LyricsStyle::default(),
             progress_top: true,
             background: BackgroundStyle::default(),
             system_light: false,
@@ -298,7 +298,7 @@ impl Default for Panel {
 
 impl Panel {
     fn light_on_dark(&self) -> bool {
-        self.background != BackgroundStyle::Transparent || !self.system_light
+        !self.light_theme()
     }
 
     fn ink_rgb(&self) -> u32 {
@@ -313,10 +313,8 @@ impl Panel {
         Color::hex(self.ink_rgb())
     }
 
-    // 只有透明背景跟随 Windows 主题切换前景色；封面渐变和背景模糊
-    // 都有压暗或着色底，保持当前浅色前景。
     pub fn light_theme(&self) -> bool {
-        self.background == BackgroundStyle::Transparent && self.system_light
+        self.background != BackgroundStyle::Cover && self.system_light
     }
 
     pub fn set_background(&mut self, background: BackgroundStyle) {
@@ -405,8 +403,7 @@ impl Panel {
                 *self = Self {
                     session,
                     width: self.width,
-                    locks: self.locks,
-                    lyrics_centered: self.lyrics_centered,
+                    lyrics_style: self.lyrics_style,
                     progress_top: self.progress_top,
                     background: self.background,
                     system_light: self.system_light,
@@ -787,6 +784,13 @@ impl App for Panel {
                     && let Some(backdrop) = &self.blurred
                 {
                     ui.image(backdrop).size(width, self.height);
+                }
+                // 磨砂底图已压暗，浅色模式在前景下方叠加浅色遮罩。
+                if self.light_theme() && self.background == BackgroundStyle::Blur {
+                    ui.stack()
+                        .size(width, self.height)
+                        .bg(Color::hex(0xffffff).alpha(0.76))
+                        .children(|_| {});
                 }
                 if let Some(v) = &self.volume {
                     ui.canvas(width, self.height)

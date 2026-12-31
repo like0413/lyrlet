@@ -36,7 +36,7 @@ const SNAP: f32 = 10.;
 const FULL_RANGE: u32 = 100_000;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
-enum Position {
+pub(crate) enum Position {
     #[default]
     Auto,
     Left,
@@ -63,7 +63,7 @@ impl Default for PanelWidth {
 
 impl PanelWidth {
     pub const MAX: Self = Self(480);
-    const RANGE: std::ops::RangeInclusive<u32> = 190..=Self::MAX.0;
+    pub(crate) const RANGE: std::ops::RangeInclusive<u32> = 190..=Self::MAX.0;
 
     pub fn clamped(width: u32) -> Self {
         Self(width.clamp(*Self::RANGE.start(), *Self::RANGE.end()))
@@ -86,29 +86,71 @@ impl PanelWidth {
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
-pub struct DragLocks {
-    pub position: bool,
-    pub width: bool,
+pub enum LyricsAlignment {
+    #[default]
+    Left = 0,
+    Center = 1,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LyricsStyle {
+    pub alignment: LyricsAlignment,
+    pub size: u32,
+    pub single: bool,
+}
+
+impl LyricsStyle {
+    pub const SIZE_RANGE: std::ops::RangeInclusive<u32> = 10..=20;
+    pub fn secondary_size(self) -> f32 {
+        (self.size as f32 * 0.875).min(15.)
+    }
+}
+
+impl Default for LyricsStyle {
+    fn default() -> Self {
+        Self {
+            alignment: LyricsAlignment::Left,
+            size: 14,
+            single: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ColorMode {
+    System,
+    Dark,
+    Light,
+}
+impl ColorMode {
+    pub fn light(self, system: bool) -> bool {
+        match self {
+            Self::System => system,
+            Self::Dark => false,
+            Self::Light => true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Layout {
+    pub color_mode: ColorMode,
     pub desktop_zoom: u32,
     pub floating: Option<(i32, i32)>,
-    position: Position,
+    pub(crate) position: Position,
     pub width: PanelWidth,
-    taskbar_first: bool,
+    pub(crate) taskbar_first: bool,
     pub progress_top: bool,
     pub background: BackgroundStyle,
     pub edge_auto_hide: bool,
-    pub lyrics_centered: bool,
+    pub lyrics_style: LyricsStyle,
     pub lyrics_hidden: bool,
-    pub locks: DragLocks,
 }
 
 impl Default for Layout {
     fn default() -> Self {
         Self {
+            color_mode: ColorMode::System,
             position: Auto,
             desktop_zoom: 100,
             floating: None,
@@ -117,9 +159,8 @@ impl Default for Layout {
             progress_top: true,
             background: BackgroundStyle::default(),
             edge_auto_hide: true,
-            lyrics_centered: false,
+            lyrics_style: LyricsStyle::default(),
             lyrics_hidden: false,
-            locks: DragLocks::default(),
         }
     }
 }
@@ -490,7 +531,7 @@ impl Monitor {
         } else {
             Position::custom(x, span)
         };
-        self.end_move(hwnd, drag, scale)
+        self.place(hwnd, drag.origin.width, false).map(|_| ())
     }
 
     pub fn needs_resize(&self, width: i32) -> bool {
@@ -599,7 +640,6 @@ impl Monitor {
         screen_x: i32,
         width: PanelWidth,
         scale: f32,
-        locks: DragLocks,
     ) -> Option<Drag> {
         let p = self.applied?;
         let x = local.x;
@@ -609,13 +649,10 @@ impl Monitor {
         let position = self.bounds.position;
         let edge = (EDGE * scale).round() as i32;
         let cover = cover_rect(height, scale);
-        let grip = if !locks.position
-            && (cover.left..cover.right).contains(&x)
+        let grip = if (cover.left..cover.right).contains(&x)
             && (cover.top..cover.bottom).contains(&local.y)
         {
             Grip::Move
-        } else if locks.width {
-            return None;
         } else if (self.floating || position != Left) && x - p.left < edge {
             Grip::ResizeLeft
         } else if (self.floating || position != Right) && p.right - x <= edge {
@@ -636,20 +673,6 @@ impl Monitor {
         let (position, width) = drag.target(screen_x, scale, self.bounds.tray);
         self.bounds.position = position;
         width
-    }
-
-    pub fn end_move(&mut self, hwnd: HWND, drag: Drag, scale: f32) -> windows::core::Result<()> {
-        let b = &mut self.bounds;
-        let width = drag.origin.width;
-        let x = b.position.x(b.bar, b.tray, width);
-        // 任务栏优先时，保证封面中心可见，避免拖动后无法再次移动。
-        let (left, right) = b.position.clip(x, width, &mut b.occupied);
-        let cover = cover_rect(b.height as f32 / scale, scale);
-        if !(left..right).contains(&((cover.left + cover.right) / 2)) {
-            b.position = drag.position;
-        }
-        self.place(hwnd, width, false)?;
-        Ok(())
     }
 
     pub fn finish_drag(&self, drag: Drag, mut layout: Layout, width: PanelWidth) -> Layout {

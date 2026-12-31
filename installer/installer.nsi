@@ -1,4 +1,4 @@
-; Based on cargo-packager 0.11.8, see LICENSE-cargo-packager.
+; Based on cargo-packager 0.11.8.
 ; Lyrlet changes: upgrade markers and current-user cleanup on successful uninstall.
 ; Set the compression algorithm.
 !if "{{compression}}" == ""
@@ -509,7 +509,7 @@ Section Install
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
 
-  ; The notices are now embedded. Remove legacy resources only on an
+  ; Remove legacy resources only on an
   ; in-place upgrade of a registered Lyrlet installation.
   ReadRegStr $0 SHCTX "${UNINSTKEY}" "InstallLocation"
   ReadRegStr $1 SHCTX "${UNINSTKEY}" "UninstallString"

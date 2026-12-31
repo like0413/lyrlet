@@ -336,18 +336,29 @@ impl Updater {
         self.install(true)
     }
 
-    pub fn item(&self) -> TrayItem {
+    pub fn settings_status(&self) -> (String, bool) {
         let title = match &self.state {
-            State::Idle => format!("检查更新（v{CURRENT}）"),
+            State::Idle => "检查更新".into(),
             State::Checking => "正在检查更新…".into(),
-            State::Current => format!("检查更新（已是最新 v{CURRENT}）"),
+            State::Current => "已是最新版本".into(),
             State::Failed => "检查更新（失败，点击重试）".into(),
             State::Downloading => "正在下载更新…".into(),
             State::Available(v) => format!("查看新版 v{v}"),
             State::Ready(pkg) => format!("重启并更新到 v{}", pkg.version),
         };
-        TrayItem::new("update", title)
-            .disabled(matches!(self.state, State::Checking | State::Downloading))
+        (
+            title,
+            matches!(self.state, State::Checking | State::Downloading),
+        )
+    }
+
+    pub fn item(&self) -> TrayItem {
+        let (title, busy) = match self.state {
+            State::Idle => (format!("检查更新（v{CURRENT}）"), false),
+            State::Current => (format!("检查更新（已是最新 v{CURRENT}）"), false),
+            _ => self.settings_status(),
+        };
+        TrayItem::new("update", title).disabled(busy)
     }
 
     pub fn ready(&self) -> bool {

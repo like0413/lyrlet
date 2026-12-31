@@ -122,6 +122,14 @@ fn floating_smoke() -> Result<()> {
     w.render(&mut ctx, &mut panel, None, true)?;
     assert_eq!(w.float.as_ref().unwrap().edge, Some(Edge::Left));
     assert!(!w.collapsed() && !w.hide_if_idle());
+    let initial_height = w.height;
+    let zoom = saved.desktop_zoom;
+    saved.desktop_zoom += 10;
+    assert!(w.sync_host(saved, panel.width)?);
+    assert!(w.height > initial_height);
+    saved.desktop_zoom = zoom;
+    assert!(w.sync_host(saved, panel.width)?);
+    assert_eq!(w.height, initial_height);
     drop(w);
     let mut w = Window::attach(instance, &mut panel)?.unwrap();
     saved.edge_auto_hide = true;

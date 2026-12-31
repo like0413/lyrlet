@@ -199,7 +199,7 @@ fn fractional_shift_preserves_coverage_and_settles_on_exact_pixels() {
         output.pixels.clear();
         output.pixels.resize(48 * 12, 0xff000000);
         Canvas {
-            centered: false,
+            alignment: LyricsAlignment::Left,
             output,
             x: 0,
             width: 12,
@@ -238,7 +238,7 @@ fn horizontal_scroll_moves_both_scanlines_together_and_stops_at_last_pixel() {
         output.pixels.clear();
         output.pixels.resize(48 * 16, 0xff000000);
         Canvas {
-            centered: false,
+            alignment: LyricsAlignment::Left,
             output,
             x: 0,
             width: 16,
@@ -399,13 +399,16 @@ fn rejects_invalid_lines_and_degrades_bad_syllables() {
 
 #[test]
 fn partial_updates_match_full_redraw_and_cover_every_changed_pixel() {
-    for (scale, lyrics_centered) in [1., 1.25, 1.5, 1.95, 2.]
+    for (scale, lyrics_alignment) in [1., 1.25, 1.5, 1.95, 2.]
         .into_iter()
-        .flat_map(|scale| [(scale, false), (scale, true)])
+        .flat_map(|scale| [LyricsAlignment::Left, LyricsAlignment::Center].map(|a| (scale, a)))
     {
         let mut ctx = Context::new(cpui::Theme::dark());
         let mut panel = Panel {
-            lyrics_centered,
+            lyrics_style: LyricsStyle {
+                alignment: lyrics_alignment,
+                ..Default::default()
+            },
             height: 48.,
             width: PanelWidth::clamped(190),
             ..Default::default()
@@ -460,7 +463,7 @@ fn adaptive_backgrounds_match_full_redraw_and_keep_premultiplied_alpha() {
         (crate::layout::BackgroundStyle::Blur, true),
     ] {
         for scale in [1., 1.25, 2.] {
-            let light = background == crate::layout::BackgroundStyle::Transparent && system_light;
+            let light = system_light;
             let mut ctx = Context::new(if light {
                 cpui::Theme::light()
             } else {
@@ -728,7 +731,14 @@ fn long_line_has_visible_tail_beyond_canvas() {
     let mut renderer = Renderer::offscreen(2048., 20., 1., Color::hex(0))
         .unwrap()
         .with_threads(1);
-    let row = Row::new(&mut renderer, &"W".repeat(330), None, 1.).unwrap();
+    let row = Row::new(
+        &mut renderer,
+        &"W".repeat(330),
+        None,
+        1.,
+        LyricsStyle::default(),
+    )
+    .unwrap();
     assert!(row.width > 2048);
     assert!(
         row.pixels
@@ -797,7 +807,7 @@ fn switching_alignment_centers_each_line_and_restores_left_frame() {
     surface.render_at(&mut ctx, &mut panel, false, start);
     surface.render_at(&mut ctx, &mut panel, false, now);
     let left = surface.snapshot().pixels.clone();
-    panel.lyrics_centered = true;
+    panel.lyrics_style.alignment = LyricsAlignment::Center;
     surface.render_at(&mut ctx, &mut panel, true, now);
     let frame = surface.snapshot();
     let width = frame.width as usize;
@@ -812,7 +822,44 @@ fn switching_alignment_centers_each_line_and_restores_left_frame() {
         let last = (x..end).rfind(|&i| visible(i)).unwrap();
         assert!((first - x).abs_diff(end - 1 - last) <= 4);
     }
-    panel.lyrics_centered = false;
+    panel.lyrics_style.alignment = LyricsAlignment::Left;
     surface.render_at(&mut ctx, &mut panel, true, now);
     assert!(left == surface.snapshot().pixels);
+}
+
+#[test]
+fn style_changes_rebuild_rows() {
+    let mut ctx = Context::new(cpui::Theme::dark());
+    let mut panel = Panel {
+        height: 48.,
+        ..Default::default()
+    };
+    let mut surface = Surface::new(48., 1.25).unwrap();
+    let start = Instant::now();
+    panel.apply(Update::Playback(Playback::playing_for_test()));
+    panel.apply(Update::Lyrics(Some(fixture())));
+    panel.apply(Update::Progress(Timeline {
+        position_ms: 0.,
+        duration_ms: 100000,
+        sampled_at: start,
+    }));
+    let time = |ms| start + Duration::from_millis(ms);
+    surface.render_at(&mut ctx, &mut panel, false, start);
+    surface.render_at(&mut ctx, &mut panel, false, time(400));
+    let rows = |panel: &Panel| {
+        let r = panel.lyrics.as_ref().unwrap().rows.as_ref().unwrap();
+        (r.second.is_some(), r.primary.width)
+    };
+    let (second, width) = rows(&panel);
+    assert!(second);
+    panel.lyrics_style.single = true;
+    panel.lyrics_style.size = 10;
+    surface.render_at(&mut ctx, &mut panel, true, time(500));
+    assert!(!rows(&panel).0 && rows(&panel).1 < width);
+    panel.lyrics_style.size = 20;
+    surface.render_at(&mut ctx, &mut panel, true, time(600));
+    assert!(rows(&panel).1 > width);
+    panel.lyrics_style.single = false;
+    surface.render_at(&mut ctx, &mut panel, true, time(700));
+    assert!(rows(&panel).0);
 }

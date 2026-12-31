@@ -326,10 +326,20 @@ impl Window {
         layout: layout::Layout,
         width: layout::PanelWidth,
     ) -> Result<bool> {
+        let zoom_changed = self.desktop_zoom != layout.desktop_zoom;
         self.desktop_zoom = layout.desktop_zoom;
         let changed = self.edge_auto_hide != layout.edge_auto_hide;
         if changed {
             self.set_edge_auto_hide(layout.edge_auto_hide);
+        }
+        if let Some(f) = &self.float
+            && layout.floating.is_some()
+            && (zoom_changed || self.monitor.needs_resize(width.pixels(self.scale)))
+        {
+            let (x, y) = f.position;
+            let p = POINT { x, y };
+            self.float_to(p, p, width, Placement::Released)?;
+            return Ok(true);
         }
         if self.float.is_some() == layout.floating.is_some() {
             return Ok(changed);
@@ -389,7 +399,8 @@ impl Window {
         }
         self.monitor.drag_to(drag, pt.x, self.scale);
         if released {
-            self.monitor.end_move(self.hwnd, drag, self.scale)?;
+            self.monitor
+                .place(self.hwnd, width.pixels(self.scale), false)?;
         } else {
             let previous = self.monitor.clip();
             self.monitor

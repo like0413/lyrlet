@@ -11,6 +11,7 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
         .transaction(&tx)
         .open(r"Software\LyrletLayoutTest")?;
     let layout = Layout {
+        color_mode: ColorMode::Light,
         position: Right,
         desktop_zoom: 165,
         floating: Some((-1250, 150)),
@@ -20,20 +21,17 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
         background: BackgroundStyle::Blur,
         edge_auto_hide: false,
         lyrics_hidden: true,
-        lyrics_centered: true,
-        locks: DragLocks {
-            position: true,
-            width: false,
+        lyrics_style: LyricsStyle {
+            alignment: LyricsAlignment::Center,
+            size: 20,
+            single: true,
         },
     };
     assert!(Layout::read(&key).edge_auto_hide);
-    key.set_u32("dragLocked", 1)?;
+    key.set_u32("lyricsCentered", 1)?;
     assert_eq!(
-        Layout::read(&key).locks,
-        DragLocks {
-            position: true,
-            width: true
-        }
+        Layout::read(&key).lyrics_style.alignment,
+        LyricsAlignment::Center
     );
     layout.write(&key)?;
     assert_eq!(Layout::read(&key), layout);
@@ -54,6 +52,9 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
     key.set_u32("edgeAutoHide", 2)?;
     key.set_u32("lyricsHidden", 0)?;
     key.set_u32("lyricsCentered", 2)?;
+    key.set_string("colorMode", "invalid")?;
+    key.set_u32("lyricsFontSize", 999)?;
+    key.set_u32("lyricsSingleLine", 2)?;
     key.set_u32("positionLocked", 2)?;
     key.set_u32("widthLocked", 2)?;
     key.set_string("backgroundStyle", "invalid")?;
@@ -62,9 +63,9 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
 }
 
 #[test]
-fn menu_choices_are_independent() {
+fn settings_choices_are_independent() {
     let mut layout = Layout::default();
-    for (p, id, _) in POSITIONS {
+    for (p, id) in POSITIONS {
         layout.select(id);
         layout.select("taskbar");
         assert_eq!(layout.position, p);
@@ -82,24 +83,16 @@ fn menu_choices_are_independent() {
     layout.select("lyrics");
     assert!(!layout.lyrics_hidden);
     layout.select("lyrics-center");
-    assert!(layout.lyrics_centered);
+    assert_eq!(layout.lyrics_style.alignment, LyricsAlignment::Center);
     layout.select("lyrics-left");
-    assert!(!layout.lyrics_centered);
-    layout.select("lock-position");
-    assert!(layout.locks.position && !layout.locks.width);
-    layout.select("lock-width");
-    assert!(layout.locks.position && layout.locks.width);
-    layout.select("lock-position");
-    assert!(!layout.locks.position && layout.locks.width);
-    layout.select("lock-width");
-    assert_eq!(layout.locks, DragLocks::default());
+    assert_eq!(layout.lyrics_style.alignment, LyricsAlignment::Left);
     assert!(layout.progress_top);
     layout.select("progress-bottom");
     assert!(!layout.progress_top);
     assert_eq!(layout.position, Right);
     layout.select("progress-top");
     assert!(layout.progress_top);
-    for (style, _, id, _) in BACKGROUNDS {
+    for (style, _, id) in BACKGROUNDS {
         layout.select(id);
         assert_eq!(layout.background, style);
     }
@@ -107,4 +100,17 @@ fn menu_choices_are_independent() {
     layout.select("background-cover");
     layout.select("auto");
     assert_eq!(layout, Layout::default());
+}
+
+#[test]
+fn color_mode_follows_system_unless_overridden() {
+    let mut layout = Layout::default();
+    for system in [true, false] {
+        assert_eq!(layout.color_mode.light(system), system);
+        layout.select("mode-light");
+        assert!(layout.color_mode.light(system));
+        layout.select("mode-dark");
+        assert!(!layout.color_mode.light(system));
+        layout.select("mode-system");
+    }
 }

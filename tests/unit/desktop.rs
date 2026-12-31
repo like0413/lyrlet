@@ -13,6 +13,7 @@ fn second_launch_restores_hidden_panel() {
     }));
     let mut desktop = Desktop {
         instance,
+        wake: Waker::new(|| {}),
         updater: crate::update::Updater::new(Waker::new(|| {})),
         tray: None,
         tray_retry: None,

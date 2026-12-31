@@ -70,13 +70,18 @@ impl View {
         let scale = surface.scale;
         let base = surface.base.snapshot();
         let output = &mut surface.output;
+        let style = surface.lyrics_style;
         let index = self.sheet.index(ms);
         let current = &self.sheet.lines[index];
         let next = self.sheet.lines.get(index + 1);
-        let secondary = current
-            .translation
-            .as_deref()
-            .or_else(|| next.map(|l| l.text.as_str()));
+        let secondary = if style.single {
+            None
+        } else {
+            current
+                .translation
+                .as_deref()
+                .or_else(|| next.map(|l| l.text.as_str()))
+        };
         let x = (left * scale).round() as usize;
         let width =
             (output.width as usize).saturating_sub(x + (RIGHT_PAD * scale).round() as usize);
@@ -86,17 +91,23 @@ impl View {
         if self
             .rows
             .as_ref()
-            .is_none_or(|r| r.index != index || r.scale != scale)
+            .is_none_or(|r| r.index != index || r.scale != scale || r.style != style)
         {
-            // 复用同一首歌的离屏字体缓存，只有切换 DPI 或释放面板时重建。
-            let (mut renderer, previous) = match self.rows.take().filter(|r| r.scale == scale) {
+            // 复用同一首歌的离屏字体缓存，字号或 DPI 改变时重建。
+            let (mut renderer, previous) = match self
+                .rows
+                .take()
+                .filter(|r| r.scale == scale && r.style.size == style.size)
+            {
                 Some(old) => {
-                    let animate =
-                        old.last.is_some() && old.index + 1 == index && ms < current.start;
+                    let promote = old.style == style
+                        && old.last.is_some()
+                        && old.index + 1 == index
+                        && ms < current.start;
                     let preview = old
                         .second
                         .filter(|_| self.sheet.lines[old.index].translation.is_none());
-                    (old.renderer, animate.then_some((old.primary, preview)))
+                    (old.renderer, promote.then_some((old.primary, preview)))
                 }
                 None => {
                     let longest = self
@@ -113,18 +124,23 @@ impl View {
                         .max()
                         .unwrap_or_default();
                     let logical = (longest as f32 * 18. + 8.).min(2048.);
-                    let Ok(renderer) = Renderer::offscreen(logical, 20., scale, Color::hex(0))
-                    else {
+                    let Ok(renderer) = Renderer::offscreen(
+                        logical,
+                        (style.size as f32 * 1.5).max(24.),
+                        scale,
+                        Color::hex(0),
+                    ) else {
                         return None;
                     };
                     (renderer.with_threads(1), None)
                 }
             };
-            let primary = Row::new(&mut renderer, &current.text, Some(current), scale)?;
-            let second = secondary.and_then(|s| Row::new(&mut renderer, s, None, scale));
+            let primary = Row::new(&mut renderer, &current.text, Some(current), scale, style)?;
+            let second = secondary.and_then(|s| Row::new(&mut renderer, s, None, scale, style));
             self.rows = Some(Rows {
                 renderer,
                 index,
+                style,
                 scale,
                 primary,
                 second,
@@ -133,7 +149,8 @@ impl View {
             });
         }
         let rows = self.rows.as_mut().unwrap();
-        let top = ((output.height as f32 - TEXT_HEIGHT * scale) / 2.)
+        let area = TEXT_HEIGHT + (style.size.saturating_sub(16) as f32);
+        let top = ((output.height as f32 - area * scale) / 2.)
             .round()
             .max(surface.line_height as f32) as usize;
         let bottom = (output.height as usize).saturating_sub(top);
@@ -141,7 +158,7 @@ impl View {
             return None;
         }
         let mut canvas = Canvas {
-            centered: surface.lyrics_centered,
+            alignment: style.alignment,
             output,
             x,
             width,
@@ -165,12 +182,13 @@ impl View {
         if !shifting {
             rows.previous = None;
         }
+        let upper = TITLE_TOP - style.size.saturating_sub(16) as f32 * 0.5;
         let y = if rows.second.is_some() {
-            TITLE_TOP
+            upper
         } else {
             SINGLE_TOP
         };
-        let step = ARTIST_TOP - TITLE_TOP;
+        let step = ARTIST_TOP - upper;
         let accent = blend(ink, theme, 180);
         let duration = (current.end - current.start) as f32;
         let progress = (ms.saturating_sub(current.start) as f32 / duration).min(1.);
@@ -205,7 +223,10 @@ impl View {
             let (played, _) = old.highlight(&self.sheet.lines[index - 1], ms);
             canvas.draw(
                 old,
-                (TITLE_TOP, -step * (1. - shift)),
+                (
+                    if style.single { SINGLE_TOP } else { upper },
+                    -step * (1. - shift),
+                ),
                 old.width.saturating_sub(width) as u32 * SUBPIXELS,
                 played,
                 accent,
@@ -217,7 +238,7 @@ impl View {
         } else {
             canvas.draw(
                 &rows.primary,
-                (y, (ARTIST_TOP - y) * shift),
+                (y, if style.single { step } else { ARTIST_TOP - y } * shift),
                 scroll,
                 played,
                 accent,
@@ -273,6 +294,7 @@ impl View {
 struct Rows {
     renderer: Renderer,
     index: usize,
+    style: LyricsStyle,
     scale: f32,
     primary: Row,
     second: Option<Row>,
@@ -289,12 +311,19 @@ struct Row {
 }
 
 impl Row {
-    fn new(renderer: &mut Renderer, text: &str, line: Option<&Line>, scale: f32) -> Option<Self> {
-        let font = if line.is_some() {
-            title_font()
+    fn new(
+        renderer: &mut Renderer,
+        text: &str,
+        line: Option<&Line>,
+        scale: f32,
+        style: LyricsStyle,
+    ) -> Option<Self> {
+        let (size, normal, weight) = if line.is_some() {
+            (style.size as f32, TITLE_SIZE, FontWeight::SEMIBOLD)
         } else {
-            artist_font()
+            (style.secondary_size(), ARTIST_SIZE, FontWeight::MEDIUM)
         };
+        let font = Font::ui(size).weight(weight);
         let mut ends = Vec::with_capacity(line.map_or(0, |l| l.words.len()));
         let mut width = 0;
         let mut baseline_offset = 0.;
@@ -302,7 +331,11 @@ impl Row {
             let m = frame.metrics(font);
             let origin = (m.ascent + m.descent + m.cap_height) * 0.5 * scale;
             let baseline = (origin + TITLE_TOP * scale).round();
-            baseline_offset = origin - baseline;
+            // 保持每行的视觉中心不变，字号变化只影响字形大小。
+            let reference = frame.metrics(Font::ui(normal).weight(weight));
+            let center_delta =
+                (reference.ascent + reference.descent - (m.ascent + m.descent)) * 0.5;
+            baseline_offset = origin - baseline + center_delta * scale;
             frame.text(font, (0., baseline / scale), text, WHITE, frame.bounds());
             width = (frame.measure(font, text) * scale).ceil() as usize;
             if let Some(l) = line {
@@ -437,7 +470,7 @@ impl<'a> MaskLine<'a> {
 }
 
 struct Canvas<'a> {
-    centered: bool,
+    alignment: LyricsAlignment,
     output: &'a mut Snapshot,
     x: usize,
     width: usize,
@@ -454,10 +487,9 @@ struct Canvas<'a> {
 impl Canvas<'_> {
     // 以封面右侧的歌词区域为基准。超长行从左侧开始滚动。
     fn inset(&self, text_width: usize) -> usize {
-        if self.centered {
-            self.width.saturating_sub(text_width) / 2
-        } else {
-            0
+        match self.alignment {
+            LyricsAlignment::Left => 0,
+            LyricsAlignment::Center => self.width.saturating_sub(text_width) / 2,
         }
     }
 

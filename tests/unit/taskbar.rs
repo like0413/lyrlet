@@ -118,7 +118,6 @@ fn desktop_smoke() -> Result<()> {
                 500,
                 panel.width,
                 window.scale,
-                panel.locks,
             )
         };
         assert!(hit(fixed).is_none());
@@ -178,51 +177,28 @@ fn desktop_smoke() -> Result<()> {
                     100,
                     panel.width,
                     window.scale,
-                    panel.locks
                 )
                 .is_none()
         );
     }
     let edge = panel.width.pixels(window.scale) - 1;
-    for position in [true, false] {
-        for width in [true, false] {
-            let locks = layout::DragLocks { position, width };
-            let hit = |x| {
-                window
-                    .monitor
-                    .drag_at(
-                        POINT {
-                            x,
-                            y: window.height / 2,
-                        },
-                        panel.height,
-                        100,
-                        panel.width,
-                        window.scale,
-                        locks,
-                    )
-                    .map(|d| d.moving())
-            };
-            assert_eq!(hit(handle), (!position).then_some(true));
-            assert_eq!(hit(edge), (!width).then_some(false));
-        }
-    }
-    panel.locks = layout::DragLocks {
-        position: true,
-        width: true,
+    let hit = |x| {
+        window
+            .monitor
+            .drag_at(
+                POINT {
+                    x,
+                    y: window.height / 2,
+                },
+                panel.height,
+                100,
+                panel.width,
+                window.scale,
+            )
+            .map(|d| d.moving())
     };
-    for x in [handle, panel.width.pixels(window.scale) - 1] {
-        let mut locked = MSG {
-            lParam: LPARAM(((window.height as isize / 2) << 16) + x as isize),
-            ..msg
-        };
-        window.pointer(&locked, &mut ctx, &mut panel)?;
-        assert!(window.drag.is_none() && !panel.moving);
-        locked.message = WM_LBUTTONUP;
-        window.pointer(&locked, &mut ctx, &mut panel)?;
-    }
-    panel.locks = layout::DragLocks::default();
-    ctx = panel_context(false);
+    assert_eq!(hit(handle), Some(true));
+    assert_eq!(hit(edge), Some(false));
     window.pointer(&msg, &mut ctx, &mut panel)?;
     let drag = window.drag.unwrap();
     assert!(drag.moving() && panel.moving);
@@ -257,7 +233,6 @@ fn desktop_smoke() -> Result<()> {
                 0,
                 panel.width,
                 window.scale,
-                panel.locks,
             )
             .unwrap()
             .moving()

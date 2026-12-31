@@ -85,10 +85,9 @@ pub(super) fn pump(
 ) -> Result<()> {
     let mut panel = Panel::default();
     panel.progress_top = desktop.layout.progress_top;
-    panel.lyrics_centered = desktop.layout.lyrics_centered;
-    panel.locks = desktop.layout.locks;
+    panel.lyrics_style = desktop.layout.lyrics_style;
     panel.background = desktop.layout.background;
-    panel.system_light = system_light_theme();
+    panel.system_light = desktop.layout.color_mode.light(system_light_theme());
     let mut ctx = panel_context(panel.light_theme());
     let mut window: Option<Window> = None;
     let mut pointer = PointerState::default();
@@ -216,8 +215,9 @@ pub(super) fn pump(
                 ))?;
             }
         } else if msg.message == APPEARANCE {
+            desktop.sync_settings_theme();
             let previous_light = panel.light_theme();
-            panel.system_light = system_light_theme();
+            panel.system_light = desktop.layout.color_mode.light(system_light_theme());
             if previous_light != panel.light_theme() {
                 let position = ctx.input.pointer;
                 ctx = panel_context(panel.light_theme());
@@ -275,11 +275,13 @@ pub(super) fn pump(
         } else if !matches!(msg.message, WAKE | DESKTOP_WAKE | layout::READY) {
             // SAFETY: 消息由下方 GetMessageW 取得。
             unsafe {
+                let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         }
 
         if matches!(msg.message, DESKTOP_WAKE | REMOUNT) {
+            let previous = desktop.layout;
             match desktop.poll() {
                 Change::Exit => break,
                 Change::Panel => {
@@ -288,9 +290,11 @@ pub(super) fn pump(
                         tx.send(Event::Lyrics(!lyrics_hidden))?;
                     }
                     let previous_light = panel.light_theme();
+                    if previous.color_mode != desktop.layout.color_mode {
+                        panel.system_light = desktop.layout.color_mode.light(system_light_theme());
+                    }
                     panel.progress_top = desktop.layout.progress_top;
-                    panel.lyrics_centered = desktop.layout.lyrics_centered;
-                    panel.locks = desktop.layout.locks;
+                    panel.lyrics_style = desktop.layout.lyrics_style;
                     panel.set_background(desktop.layout.background);
                     if previous_light != panel.light_theme() {
                         let position = ctx.input.pointer;

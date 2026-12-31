@@ -6,7 +6,7 @@ pub const APP_ID: &str = env!("LYRLET_ID");
 pub const NAME: &str = env!("LYRLET_NAME");
 const TRAY_ICON: &[u8] = include_bytes!(concat!("../assets/", env!("LYRLET_TRAY")));
 
-mod licenses;
+mod settings;
 mod startup;
 
 // CPUI 的托盘使用原生 HMENU。Windows 11 需要进程先允许菜单跟随应用主题。
@@ -35,6 +35,7 @@ fn follow_menu_theme() {
 
 pub struct Desktop {
     instance: SingleInstance,
+    wake: Waker,
     updater: crate::update::Updater,
     tray: Option<Tray>,
     tray_retry: Option<(usize, Waker, Bitmap)>,
@@ -67,6 +68,7 @@ impl Desktop {
         });
         let desktop = Self {
             instance,
+            wake: wake.clone(),
             updater: crate::update::Updater::new(wake),
             tray,
             tray_retry,
@@ -84,35 +86,23 @@ impl Desktop {
         Some(tray)
     }
 
+    pub fn sync_settings_theme(&self) {
+        settings::sync(self);
+    }
+
     fn update_menu(&self) {
+        settings::sync(self);
         if let Some(tray) = &self.tray {
+            let exit = if self.updater.ready() {
+                "退出并更新"
+            } else {
+                "退出"
+            };
             tray.set_menu(
-                &self
-                    .layout
-                    .menu(TrayMenu::new())
-                    .item(TrayItem::new("startup", "开机自启").checked(startup::enabled()))
-                    .separator()
+                &TrayMenu::new()
+                    .item(TrayItem::new("settings", "设置"))
                     .item(self.updater.item())
-                    .submenu(
-                        "关于",
-                        TrayMenu::new()
-                            .item(
-                                TrayItem::new(
-                                    "version",
-                                    concat!(env!("LYRLET_NAME"), " v", env!("CARGO_PKG_VERSION")),
-                                )
-                                .disabled(true),
-                            )
-                            .item(TrayItem::new("licenses", "开源许可")),
-                    )
-                    .item(TrayItem::new(
-                        "exit",
-                        if self.updater.ready() {
-                            "退出并更新".into()
-                        } else {
-                            format!("退出 {NAME}")
-                        },
-                    )),
+                    .item(TrayItem::new("exit", exit)),
             );
         }
     }
@@ -125,7 +115,7 @@ impl Desktop {
         if let Err(error) = layout.save() {
             eprintln!("无法保存面板布局: {error}");
         }
-        self.update_menu();
+        settings::sync(self);
     }
 
     pub fn on_timer(&mut self, id: usize) -> bool {
@@ -160,36 +150,60 @@ impl Desktop {
     pub fn poll(&mut self) -> Change {
         let was_enabled = self.enabled;
         let previous = self.layout;
-        if let Some(tray) = &self.tray {
-            for event in tray.events() {
-                match event {
-                    TrayEvent::Clicked => self.enabled = !self.enabled,
-                    TrayEvent::Menu(id) if id == "startup" => {
-                        if let Err(error) = startup::toggle() {
-                            eprintln!("无法更改开机自启: {error}");
-                        }
-                        self.update_menu();
-                    }
-                    TrayEvent::Menu(id) if id == "licenses" => {
-                        if let Err(error) = licenses::show() {
-                            crate::diagnostic("licenses", format_args!("打开开源许可失败 {error}"));
-                        }
-                    }
-                    TrayEvent::Menu(id) if id == "update" => {
-                        if self.updater.select() {
-                            return Change::Exit;
-                        }
-                        self.update_menu();
-                    }
-                    TrayEvent::Menu(id) if id == "exit" => {
-                        if self.updater.request_exit() {
-                            return Change::Exit;
-                        }
-                        self.update_menu();
-                    }
-                    TrayEvent::Menu(id) => self.layout.select(&id),
-                    _ => {}
+        for event in self
+            .tray
+            .iter()
+            .flat_map(|tray| tray.events())
+            .map(settings::Event::Tray)
+            .chain(settings::take_events())
+        {
+            let event = match event {
+                settings::Event::LyricsSize(size) => {
+                    self.layout.lyrics_style.size = size;
+                    continue;
                 }
+                settings::Event::Tray(event) => event,
+            };
+            match event {
+                TrayEvent::Clicked => self.enabled = !self.enabled,
+                TrayEvent::Menu(id) if id == "settings" => {
+                    if let Err(error) = settings::show(self) {
+                        crate::diagnostic("settings", format_args!("打开设置失败 {error}"));
+                    }
+                }
+                TrayEvent::Menu(id) if id == "startup" => {
+                    if let Err(error) = startup::toggle() {
+                        eprintln!("无法更改开机自启: {error}");
+                    }
+                    settings::sync(self);
+                }
+                TrayEvent::Menu(id) if id == "github" => {
+                    use windows::{
+                        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+                        core::{HSTRING, w},
+                    };
+                    let url = HSTRING::from(env!("CARGO_PKG_REPOSITORY"));
+                    // SAFETY: 地址来自编译时项目元数据，调用期间有效。
+                    let result =
+                        unsafe { ShellExecuteW(None, w!("open"), &url, None, None, SW_SHOWNORMAL) };
+                    if result.0 as isize <= 32 {
+                        crate::diagnostic("settings", format_args!("无法打开项目地址 {url}"));
+                    }
+                }
+                TrayEvent::Menu(id) if id == "update" => {
+                    if self.updater.select() {
+                        return Change::Exit;
+                    }
+                    self.update_menu();
+                }
+                TrayEvent::Menu(id) if id == "exit" => {
+                    if self.updater.request_exit() {
+                        return Change::Exit;
+                    }
+                    self.update_menu();
+                }
+                TrayEvent::Menu(id) => self.layout.select(&id),
+                _ => {}
             }
         }
         if self.updater.poll() {
@@ -206,9 +220,7 @@ impl Desktop {
         if was_enabled == self.enabled && previous == self.layout {
             return Change::None;
         }
-        if previous != self.layout {
-            self.update_menu();
-        }
+        settings::sync(self);
         Change::Panel
     }
 }
@@ -219,6 +231,7 @@ mod tests;
 
 impl Drop for Desktop {
     fn drop(&mut self) {
+        settings::close();
         self.stop_retry();
     }
 }

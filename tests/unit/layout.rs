@@ -6,7 +6,7 @@ fn defaults_match_expected_appearance_and_behavior() {
     assert_eq!(layout.position, Auto);
     assert!(layout.progress_top);
     assert_eq!(layout.background, BackgroundStyle::Cover);
-    assert!(!layout.locks.position && !layout.locks.width);
+    assert_eq!(layout.lyrics_style.alignment, LyricsAlignment::Left);
 }
 
 #[test]

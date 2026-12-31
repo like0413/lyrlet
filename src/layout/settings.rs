@@ -1,30 +1,20 @@
-//! 布局设置的读写和菜单映射。注册表键名与旧版设置保持兼容。
+//! 布局设置的读写和设置项映射。注册表键名与旧版设置保持兼容。
 use super::{
-    BackgroundStyle, DragLocks, FULL_RANGE, Layout, MAX_ZOOM, PanelWidth, Position, Position::*,
+    BackgroundStyle, ColorMode, FULL_RANGE, Layout, LyricsAlignment, LyricsStyle, MAX_ZOOM,
+    PanelWidth, Position, Position::*,
 };
-use cpui_desktop::{TrayItem, TrayMenu};
 use windows_registry::{CURRENT_USER, Key};
 
-const POSITIONS: [(Position, &str, &str); 3] = [
-    (Auto, "auto", "自动"),
-    (Left, "left", "居左"),
-    (Right, "right", "居右"),
-];
+const POSITIONS: [(Position, &str); 3] = [(Auto, "auto"), (Left, "left"), (Right, "right")];
 
-const BACKGROUNDS: [(BackgroundStyle, &str, &str, &str); 3] = [
-    (
-        BackgroundStyle::Cover,
-        "cover",
-        "background-cover",
-        "模糊封面",
-    ),
+const BACKGROUNDS: [(BackgroundStyle, &str, &str); 3] = [
+    (BackgroundStyle::Cover, "cover", "background-cover"),
     (
         BackgroundStyle::Transparent,
         "transparent",
         "background-transparent",
-        "透明",
     ),
-    (BackgroundStyle::Blur, "blur", "background-blur", "背景模糊"),
+    (BackgroundStyle::Blur, "blur", "background-blur"),
 ];
 
 const KEY: &str = concat!(r"Software\", env!("LYRLET_ID"));
@@ -37,7 +27,15 @@ impl Layout {
     }
 
     fn read(key: &Key) -> Self {
-        let mut layout = Self::default();
+        let color_mode = match key.get_string("colorMode").as_deref() {
+            Ok("light") => ColorMode::Light,
+            Ok("dark") => ColorMode::Dark,
+            _ => ColorMode::System,
+        };
+        let mut layout = Self {
+            color_mode,
+            ..Self::default()
+        };
         if let Ok(zoom) = key.get_u32("desktopZoom")
             && (100..=MAX_ZOOM).contains(&zoom)
         {
@@ -66,15 +64,19 @@ impl Layout {
         {
             layout.width = PanelWidth(width);
         }
-        // 未单独设置位置或宽度时，使用统一的拖动锁定值。
-        let legacy = key.get_u32("dragLocked").unwrap_or(0);
-        layout.locks = DragLocks {
-            position: key.get_u32("positionLocked").unwrap_or(legacy) == 1,
-            width: key.get_u32("widthLocked").unwrap_or(legacy) == 1,
-        };
         // 旧版未保存该项，沿用贴边自动隐藏。
         layout.edge_auto_hide = key.get_u32("edgeAutoHide").unwrap_or(1) != 0;
-        layout.lyrics_centered = key.get_u32("lyricsCentered").unwrap_or(0) == 1;
+        // 沿用旧版键值 0（左对齐）和 1（居中）。
+        layout.lyrics_style.alignment = match key.get_u32("lyricsCentered") {
+            Ok(1) => LyricsAlignment::Center,
+            _ => LyricsAlignment::Left,
+        };
+        if let Ok(size) = key.get_u32("lyricsFontSize")
+            && LyricsStyle::SIZE_RANGE.contains(&size)
+        {
+            layout.lyrics_style.size = size;
+        }
+        layout.lyrics_style.single = key.get_u32("lyricsSingleLine").unwrap_or(0) == 1;
         layout.lyrics_hidden = key.get_u32("lyricsHidden").unwrap_or(0) == 1;
         if let Ok(value) = key.get_string("progressPosition") {
             layout.progress_top = value != "bottom";
@@ -106,13 +108,21 @@ impl Layout {
                 .map(|(x, y)| format!("{x},{y}"))
                 .unwrap_or_default(),
         )?;
+        key.set_string(
+            "colorMode",
+            match self.color_mode {
+                ColorMode::System => "system",
+                ColorMode::Dark => "dark",
+                ColorMode::Light => "light",
+            },
+        )?;
         key.set_u32("edgeAutoHide", u32::from(self.edge_auto_hide))?;
-        key.set_u32("lyricsCentered", u32::from(self.lyrics_centered))?;
+        key.set_u32("lyricsCentered", self.lyrics_style.alignment as u32)?;
+        key.set_u32("lyricsFontSize", self.lyrics_style.size)?;
+        key.set_u32("lyricsSingleLine", u32::from(self.lyrics_style.single))?;
         key.set_u32("lyricsHidden", u32::from(self.lyrics_hidden))?;
         key.set_u32("desktopZoom", self.desktop_zoom)?;
         key.set_u32("panelWidth", self.width.0)?;
-        key.set_u32("positionLocked", u32::from(self.locks.position))?;
-        key.set_u32("widthLocked", u32::from(self.locks.width))?;
         key.set_string(
             "progressPosition",
             if self.progress_top { "top" } else { "bottom" },
@@ -135,73 +145,19 @@ impl Layout {
         )
     }
 
-    pub fn menu(self, menu: TrayMenu) -> TrayMenu {
-        let mut positions = TrayMenu::new();
-        for (position, id, label) in POSITIONS {
-            positions = positions.item(
-                TrayItem::new(id, label)
-                    .checked(self.floating.is_none() && self.position == position),
-            );
-        }
-        positions = positions.item(
-            TrayItem::new(
-                "custom",
-                if self.floating.is_some() {
-                    "桌面悬浮"
-                } else {
-                    "自定义"
-                },
-            )
-            .checked(self.floating.is_some() || matches!(self.position, Custom(_)))
-            .disabled(true),
-        );
-        menu.submenu("面板位置", positions)
-            .submenu(
-                "允许拖动",
-                TrayMenu::new()
-                    .item(TrayItem::new("lock-position", "位置").checked(!self.locks.position))
-                    .item(TrayItem::new("lock-width", "宽度").checked(!self.locks.width)),
-            )
-            .submenu(
-                "遮挡策略",
-                TrayMenu::new()
-                    .item(TrayItem::new("component", "面板优先").checked(!self.taskbar_first))
-                    .item(TrayItem::new("taskbar", "任务栏优先").checked(self.taskbar_first)),
-            )
-            .submenu(
-                "进度条位置",
-                TrayMenu::new()
-                    .item(TrayItem::new("progress-top", "顶部").checked(self.progress_top))
-                    .item(TrayItem::new("progress-bottom", "底部").checked(!self.progress_top)),
-            )
-            .submenu(
-                "背景样式",
-                BACKGROUNDS
-                    .iter()
-                    .fold(TrayMenu::new(), |menu, (style, _, id, label)| {
-                        menu.item(TrayItem::new(*id, *label).checked(self.background == *style))
-                    }),
-            )
-            .submenu(
-                "歌词对齐",
-                TrayMenu::new()
-                    .item(TrayItem::new("lyrics-left", "左对齐").checked(!self.lyrics_centered))
-                    .item(TrayItem::new("lyrics-center", "居中").checked(self.lyrics_centered)),
-            )
-            .item(TrayItem::new("edge-auto-hide", "贴边自动隐藏").checked(self.edge_auto_hide))
-            .item(TrayItem::new("lyrics", "显示歌词").checked(!self.lyrics_hidden))
-    }
-
     pub fn select(&mut self, id: &str) {
         match id {
             "edge-auto-hide" => self.edge_auto_hide = !self.edge_auto_hide,
-            "lyrics-left" => self.lyrics_centered = false,
-            "lyrics-center" => self.lyrics_centered = true,
+            "lyrics-single" => self.lyrics_style.single = true,
+            "lyrics-double" => self.lyrics_style.single = false,
+            "lyrics-left" => self.lyrics_style.alignment = LyricsAlignment::Left,
+            "lyrics-center" => self.lyrics_style.alignment = LyricsAlignment::Center,
             "lyrics" => self.lyrics_hidden = !self.lyrics_hidden,
-            "lock-position" => self.locks.position = !self.locks.position,
-            "lock-width" => self.locks.width = !self.locks.width,
             "progress-top" => self.progress_top = true,
             "progress-bottom" => self.progress_top = false,
+            "mode-system" => self.color_mode = ColorMode::System,
+            "mode-dark" => self.color_mode = ColorMode::Dark,
+            "mode-light" => self.color_mode = ColorMode::Light,
             "component" => self.taskbar_first = false,
             "taskbar" => self.taskbar_first = true,
             _ => {
