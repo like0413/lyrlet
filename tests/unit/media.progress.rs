@@ -45,3 +45,44 @@ fn resume_same_duration_after_skip() {
     p.changed_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
     assert!(p.observe(0, 200 * SECOND, 121 * SECOND).is_some());
 }
+
+#[test]
+fn sparse_snapshot_uses_rate_and_excludes_paused_time() {
+    let sample = Sample {
+        position: SECOND,
+        duration: 120 * SECOND,
+    };
+    let mut playback = Playback {
+        playing: true,
+        rate_milli: 1500,
+        ..Default::default()
+    };
+    assert_eq!(
+        estimated(sample, SECOND, 11 * SECOND, playback),
+        16 * SECOND
+    );
+    assert_eq!(estimated(sample, 0, 11 * SECOND, playback), SECOND);
+    assert_eq!(
+        estimated(sample, 12 * SECOND, 11 * SECOND, playback),
+        SECOND
+    );
+    assert_eq!(estimated(sample, SECOND, 200 * SECOND, playback), SECOND);
+    playback.playing = false;
+    assert_eq!(estimated(sample, SECOND, 11 * SECOND, playback), SECOND);
+    let at = Instant::now();
+    let mut anchor = Anchor {
+        sample,
+        updated: SECOND,
+        at,
+        position: 16 * SECOND,
+        playback,
+    };
+    let resume = at + std::time::Duration::from_secs(10);
+    assert_eq!(anchor.advance(resume), 16 * SECOND);
+    anchor.at = resume;
+    anchor.playback.playing = true;
+    assert_eq!(
+        anchor.advance(resume + std::time::Duration::from_secs(2)),
+        19 * SECOND
+    );
+}

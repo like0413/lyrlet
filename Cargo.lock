@@ -1437,6 +1437,7 @@ dependencies = [
  "cpui-render",
  "image",
  "lyrics-crypto",
+ "memchr",
  "semver",
  "serde_json",
  "sha2",

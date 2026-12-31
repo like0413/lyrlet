@@ -865,3 +865,35 @@ fn tall_locked_panel_keeps_text_inside_bounds() {
     let mut target = Surface::new(panel.height, 1.).unwrap();
     target.render(&mut Context::new(Theme::dark()), &mut panel, false);
 }
+
+#[test]
+fn only_sparse_playback_advances_between_samples() {
+    let mut panel = Panel::default();
+    let now = Instant::now();
+    let mut state = Playback::playing_for_test();
+    let mut sample = crate::media::Timeline {
+        position_ms: 1000.,
+        duration_ms: 10000,
+        sampled_at: now,
+    };
+    panel.apply(Update::Playback(state));
+    panel.apply(Update::Progress(sample));
+    let next = now + Duration::from_secs(2);
+    assert!(!panel.advance_progress(next));
+    state.extrapolate = true;
+    state.rate_milli = 1500;
+    panel.apply(Update::Playback(state));
+    assert!(panel.advance_progress(next));
+    assert_eq!(panel.progress, 0.4);
+    sample.position_ms = 500.;
+    sample.sampled_at = next;
+    panel.apply(Update::Progress(sample));
+    assert_eq!(panel.progress, 0.05);
+    state.playing = false;
+    panel.apply(Update::Playback(state));
+    assert!(!panel.advance_progress(next + Duration::from_secs(1)));
+    assert_eq!(panel.progress, 0.05);
+    panel.apply(Update::Session(Some(2)));
+    assert!(!panel.advance_progress(next));
+    assert_eq!(panel.progress, 0.);
+}

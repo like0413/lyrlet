@@ -60,6 +60,7 @@ fn disconnected_session_keeps_checking_until_stop() {
 impl Playback {
     pub fn playing_for_test() -> Self {
         Self {
+            extrapolate: false,
             playing: true,
             rate_milli: 1000,
             enabled: [true; 3],

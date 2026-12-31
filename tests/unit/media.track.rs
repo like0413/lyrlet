@@ -124,3 +124,17 @@ fn queued_notifications_do_not_starve_artwork_retry() {
     assert!(matches!(rx.try_recv(), Ok(Event::Timeline(1))));
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn lyrics_retry_wakes_without_player_events() {
+    let (_tx, rx) = std::sync::mpsc::channel();
+    let mut reader = TrackReader {
+        lyrics_retry: Some(Instant::now()),
+        retry: Some(Instant::now() + Duration::from_secs(1)),
+        ..Default::default()
+    };
+    assert!(matches!(reader.receive(&rx, 5), Some(Event::Timeline(5))));
+    assert!(reader.lyrics_retry.is_none());
+    assert_eq!(reader.deadline(), reader.retry);
+    assert_eq!(reader.attempts, 0);
+}

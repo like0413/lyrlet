@@ -8,7 +8,7 @@ fn only_supported_players_are_eligible() {
     for source in ["汽水音乐", "SodaMusic.exe", "sodamusic.EXE"] {
         let soda = players.resolve(source).unwrap();
         assert_eq!(soda.exe, "SodaMusic.exe");
-        assert!(!soda.timeline && soda.lyrics.is_none() && soda.restore_from_tray.is_some());
+        assert!(soda.timeline && soda.lyrics.is_some() && soda.restore_from_tray.is_some());
     }
     for sources in [
         ["MSEdge", "Tencent.QQMusic"],

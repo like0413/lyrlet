@@ -385,6 +385,25 @@ impl Panel {
     fn text_width(&self) -> f32 {
         self.buttons_left() - self.text_left()
     }
+    // 复用已有动画帧推进进度条，无需额外查询媒体会话。
+    pub fn advance_progress(&mut self, now: Instant) -> bool {
+        if !self.playback.extrapolate || !self.playback.playing {
+            return false;
+        }
+        let Some(mut sample) = self.timeline else {
+            return false;
+        };
+        sample.position_ms += now
+            .saturating_duration_since(sample.sampled_at)
+            .as_secs_f64()
+            * self.playback.rate_milli as f64;
+        let next = sample.fraction();
+        if next <= self.progress {
+            return false;
+        }
+        self.progress = next;
+        true
+    }
     pub fn apply(&mut self, update: Update) {
         match update {
             Update::Session(session) => {

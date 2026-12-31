@@ -1,8 +1,47 @@
-use super::{Session, Update};
+use super::{Playback, Update, session::Watch};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+struct Anchor {
+    sample: Sample,
+    updated: i64,
+    at: Instant,
+    position: i64,
+    playback: Playback,
+}
+
+impl Anchor {
+    fn advance(&self, now: Instant) -> i64 {
+        let elapsed = if self.playback.playing {
+            now.saturating_duration_since(self.at).as_secs_f64()
+        } else {
+            0.
+        };
+        self.position
+            .saturating_add(
+                (elapsed * SECOND as f64 * self.playback.rate_milli as f64 / 1000.) as i64,
+            )
+            .min(self.sample.duration)
+    }
+}
+
+fn estimated(sample: Sample, updated: i64, wall: i64, playback: Playback) -> i64 {
+    let age = wall.saturating_sub(updated);
+    if !playback.playing || updated <= 0 || age < 0 {
+        return sample.position;
+    }
+    let delta = (age as f64 * playback.rate_milli as f64 / 1000.) as i64;
+    let position = sample.position.saturating_add(delta);
+    if position > sample.duration.saturating_add(SECOND) {
+        sample.position
+    } else {
+        position.min(sample.duration)
+    }
+}
 
 // 优先使用播放器推送的 GSMTC 时间轴。
 #[derive(Default)]
 pub(super) struct Progress {
+    anchor: Option<Anchor>,
     last: Option<Sample>,
     previous: Option<Sample>,
     changed_at: Option<std::time::Instant>,
@@ -20,6 +59,7 @@ const SECOND: i64 = 10_000_000; // WinRT TimeSpan 的单位为 100 ns。
 impl Progress {
     pub fn track_changed(&mut self) {
         // 时间轴先于标题归零时可以直接采用；标题先到时暂时丢弃上一首的大进度。
+        self.anchor = None;
         self.changed_at = Some(std::time::Instant::now());
         self.candidate = None;
         if let Some(last) = self.last.take() {
@@ -33,17 +73,47 @@ impl Progress {
             .map(|sample| (sample.duration / 10_000) as u64)
     }
 
-    pub fn refresh(&mut self, session: &Session, publish: &impl Fn(Update)) {
-        let Ok(t) = session.GetTimelineProperties() else {
+    pub fn refresh(&mut self, watch: &Watch, publish: &impl Fn(Update)) {
+        let Ok(t) = watch.session.GetTimelineProperties() else {
             return;
         };
         let (Ok(start), Ok(end), Ok(position)) = (t.StartTime(), t.EndTime(), t.Position()) else {
             return;
         };
-        if self
+        let playback = watch.estimated_playback();
+        let now = Instant::now();
+        let changed = self
             .observe(start.Duration, end.Duration, position.Duration)
-            .is_some()
-        {
+            .is_some();
+        if let (Some(state), Some(sample)) = (playback, self.last) {
+            let updated = t.LastUpdatedTime().map_or(0, |v| v.UniversalTime);
+            let position = match &self.anchor {
+                Some(old) if old.sample == sample && old.updated == updated => old.advance(now),
+                _ => {
+                    // WinRT 使用从 1601 年起算的 100 ns 计数。仅新快照需要墙钟。
+                    let wall = 116444736000000000
+                        + SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_nanos() as i64
+                            / 100;
+                    estimated(sample, updated, wall, state)
+                }
+            };
+            self.anchor = Some(Anchor {
+                sample,
+                updated,
+                at: now,
+                position,
+                playback: state,
+            });
+            publish(Update::Progress(crate::media::Timeline {
+                position_ms: position as f64 / 10_000.,
+                duration_ms: (sample.duration / 10_000) as u64,
+                sampled_at: now,
+            }));
+        } else if changed {
+            self.anchor = None;
             let sample = self.last.unwrap_or(Sample {
                 position: 0,
                 duration: 0,

@@ -945,6 +945,10 @@ fn words(syllables: &[RawSyllable], start: u64, end: u64) -> Option<Vec<Word>> {
     Some(words)
 }
 
+pub(super) fn lrc(text: &str, duration: u64) -> Option<Sheet> {
+    parse_lrc(text, duration).ok()
+}
+
 #[cfg(test)]
 #[path = "../../../tests/unit/media.players.qq.rs"]
 mod tests;

@@ -18,6 +18,7 @@ struct TrackKey {
 #[derive(Default)]
 pub(super) struct TrackReader {
     progress: Progress,
+    tick: Option<Instant>,
     key: Option<TrackKey>,
     cover_hash: Option<u64>,
     pending: Option<u64>,
@@ -36,30 +37,53 @@ impl TrackReader {
         publish: &impl Fn(Update),
     ) {
         if watch.has_timeline() {
-            self.progress.refresh(&watch.session, publish);
+            self.sample(watch, publish);
             self.retry_lyrics(watch, lyrics, publish);
         }
     }
 
-    // 只有缺图时才带超时等待，补读期间仍能立即处理控制命令和切歌通知。
+    fn sample(&mut self, watch: &Watch, publish: &impl Fn(Update)) {
+        self.progress.refresh(watch, publish);
+        self.tick = watch
+            .estimated_playback()
+            .filter(|p| p.playing)
+            // 时间轴和播放事件仍会立即校准，定时读取仅用于兜底。
+            .map(|_| Instant::now() + Duration::from_secs(3));
+    }
+
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        [self.retry, self.tick, self.lyrics_retry]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
     pub(super) fn receive(&mut self, rx: &Receiver<Event>, id: u64) -> Option<Event> {
-        let Some(deadline) = self.retry else {
+        let Some(deadline) = self.deadline() else {
             return rx.recv().ok();
         };
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            self.retry = None;
-            self.attempts += 1;
-            return Some(Event::Track(id));
-        }
-        match rx.recv_timeout(remaining) {
+        // 已到期的任务优先，避免持续到达的媒体通知使重试饥饿。
+        let event = if remaining.is_zero() {
+            Err(RecvTimeoutError::Timeout)
+        } else {
+            rx.recv_timeout(remaining)
+        };
+        match event {
             Ok(event) => Some(event),
-            Err(RecvTimeoutError::Timeout) => {
+            Err(RecvTimeoutError::Disconnected) => None,
+            Err(RecvTimeoutError::Timeout) if self.retry == Some(deadline) => {
                 self.retry = None;
                 self.attempts += 1;
                 Some(Event::Track(id))
             }
-            Err(RecvTimeoutError::Disconnected) => None,
+            Err(RecvTimeoutError::Timeout) => {
+                if self.lyrics_retry == Some(deadline) {
+                    self.lyrics_retry = None;
+                }
+                self.tick = None;
+                Some(Event::Timeline(id))
+            }
         }
     }
 
@@ -98,13 +122,13 @@ impl TrackReader {
                 // 先更新时间轴，再加载歌词，让匹配可以使用当前歌曲的时长，并让歌词视图
                 // 在第一次渲染前就有可用的时钟样本。
                 if watch.has_timeline() {
-                    self.progress.refresh(session, publish);
+                    self.sample(watch, publish);
                 }
                 if lyrics {
                     self.load_lyrics(watch, publish);
                 }
             } else if watch.has_timeline() {
-                self.progress.refresh(session, publish);
+                self.sample(watch, publish);
             }
             if let Ok(reference) = props.Thumbnail()
                 && let Some(job) = artwork.submit(&reference, self.cover_hash)

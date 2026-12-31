@@ -374,6 +374,9 @@ pub(super) fn pump(
                 dirty |= window_op!(w.monitor.update(w.hwnd, desktop.layout, refresh));
             }
         }
+        if dirty && desktop.enabled && window.is_some() {
+            progress_changed |= panel.advance_progress(std::time::Instant::now());
+        }
         if progress_changed
             && (!dirty || region.is_some())
             && desktop.enabled

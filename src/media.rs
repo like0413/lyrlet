@@ -35,6 +35,7 @@ pub enum Action {
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub struct Playback {
+    pub extrapolate: bool,
     pub playing: bool,
     pub rate_milli: u32,
     pub enabled: [bool; 3],
@@ -191,7 +192,7 @@ fn listen(
     let mut first = Some(Event::Rebind);
     while let Some(mut event) = first.take().or_else(|| {
         if let Some(deadline) = sessions.recheck
-            && (sessions.disconnected || track.retry.is_none_or(|t| t >= deadline))
+            && (sessions.disconnected || track.deadline().is_none_or(|t| t >= deadline))
         {
             wait_for_session(&rx, deadline)
         } else {
@@ -222,6 +223,9 @@ fn listen(
             if enabled && let Some(watch) = &sessions.active {
                 track.load_lyrics(watch, &publish);
             } else {
+                if let Some(provider) = sessions.active.as_ref().and_then(|watch| watch.lyrics()) {
+                    provider.clear();
+                }
                 publish(Update::Lyrics(None));
             }
             continue;

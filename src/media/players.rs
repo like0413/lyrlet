@@ -16,6 +16,7 @@ use windows::{
 };
 
 pub(super) trait LyricsProvider {
+    fn clear(&self) {}
     fn load(
         &self,
         title: &str,
@@ -31,6 +32,7 @@ pub(super) struct Player {
     aliases: &'static [&'static str],
     pub window_class: PCWSTR,
     pub timeline: bool,
+    pub extrapolate: bool,
     pub restore_from_tray: Option<fn() -> bool>,
     pub lyrics: Option<Rc<dyn LyricsProvider>>,
 }
@@ -59,15 +61,17 @@ impl Players {
                 aliases: &["汽水音乐"],
                 window_class: w!("Chrome_WidgetWin_1"),
                 // 汽水音乐只在部分状态变化时推送位置，播放中读到的是旧快照。
-                timeline: false,
+                timeline: true,
+                extrapolate: true,
                 restore_from_tray: Some(soda::restore),
-                lyrics: None,
+                lyrics: Some(Rc::new(soda::lyrics::Index::default())),
             },
             Player {
                 exe: "cloudmusic.exe",
                 aliases: &[],
                 window_class: w!("OrpheusBrowserHost"),
                 timeline: true,
+                extrapolate: false,
                 restore_from_tray: None,
                 lyrics: None,
             },
@@ -76,6 +80,7 @@ impl Players {
                 aliases: &["Tencent.QQMusic", "QQMusic"],
                 window_class: w!("TXGuiFoundation"),
                 timeline: true,
+                extrapolate: false,
                 restore_from_tray: None,
                 lyrics: Some(Rc::new(qq::LyricsIndex::lazy())),
             },

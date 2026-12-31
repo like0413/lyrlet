@@ -212,6 +212,9 @@ pub(super) struct Watch {
 }
 
 impl Watch {
+    pub(super) fn estimated_playback(&self) -> Option<Playback> {
+        self.last_playback.filter(|_| self.player.extrapolate)
+    }
     pub(super) fn has_timeline(&self) -> bool {
         self.timeline.is_some()
     }
@@ -257,9 +260,10 @@ impl Watch {
     }
 
     pub(super) fn refresh_playback(&mut self, publish: &impl Fn(Update)) -> bool {
-        let Ok(state) = playback(&self.session) else {
+        let Ok(mut state) = playback(&self.session) else {
             return false;
         };
+        state.extrapolate = self.player.extrapolate;
         if self.last_playback != Some(state) {
             if self
                 .last_playback
@@ -323,6 +327,9 @@ impl Watch {
 
 impl Drop for Watch {
     fn drop(&mut self) {
+        if let Some(provider) = self.lyrics() {
+            provider.clear();
+        }
         if let Some(token) = self.timeline {
             let _ = self.session.RemoveTimelinePropertiesChanged(token);
         }
@@ -374,6 +381,7 @@ fn playback(s: &Session) -> Result<Playback> {
             c.IsPlayEnabled()?
         };
     Ok(Playback {
+        extrapolate: false,
         playing,
         rate_milli: info
             .PlaybackRate()
