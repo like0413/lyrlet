@@ -6,6 +6,7 @@ pub const APP_ID: &str = env!("LYRLET_ID");
 pub const NAME: &str = env!("LYRLET_NAME");
 const TRAY_ICON: &[u8] = include_bytes!(concat!("../assets/", env!("LYRLET_TRAY")));
 
+mod licenses;
 mod startup;
 
 // CPUI 的托盘使用原生 HMENU。Windows 11 需要进程先允许菜单跟随应用主题。
@@ -92,6 +93,18 @@ impl Desktop {
                     .item(TrayItem::new("startup", "开机自启").checked(startup::enabled()))
                     .separator()
                     .item(self.updater.item())
+                    .submenu(
+                        "关于",
+                        TrayMenu::new()
+                            .item(
+                                TrayItem::new(
+                                    "version",
+                                    concat!(env!("LYRLET_NAME"), " v", env!("CARGO_PKG_VERSION")),
+                                )
+                                .disabled(true),
+                            )
+                            .item(TrayItem::new("licenses", "开源许可")),
+                    )
                     .item(TrayItem::new(
                         "exit",
                         if self.updater.ready() {
@@ -156,6 +169,11 @@ impl Desktop {
                             eprintln!("无法更改开机自启: {error}");
                         }
                         self.update_menu();
+                    }
+                    TrayEvent::Menu(id) if id == "licenses" => {
+                        if let Err(error) = licenses::show() {
+                            crate::diagnostic("licenses", format_args!("打开开源许可失败 {error}"));
+                        }
                     }
                     TrayEvent::Menu(id) if id == "update" => {
                         if self.updater.select() {

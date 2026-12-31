@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn cleanup_retries_locked_installer_and_removes_empty_dirs() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("app");
+    let dir = root.join("updates");
+    fs::create_dir_all(&dir)?;
+    let installer = dir.join("pending.exe");
+    fs::write(&installer, b"installer")?;
+    fs::write(dir.join("pending.part"), b"partial")?;
+    let lock = File::options().read(true).share_mode(1).open(&installer)?;
+    cleanup_updates(&root);
+    assert!(installer.exists());
+    assert!(!dir.join("pending.part").exists());
+    drop(lock);
+    cleanup_updates(&root);
+    assert!(!root.exists());
+    cleanup_updates(&root);
+    assert!(!root.exists());
+    Ok(())
+}
+
+#[test]
+fn cleanup_preserves_logs_and_unknown_files() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("app");
+    let dir = root.join("updates");
+    fs::create_dir_all(&dir)?;
+    let log = root.join("last-error.log");
+    let other = dir.join("other.exe");
+    fs::write(&log, b"log")?;
+    fs::write(&other, b"other")?;
+    cleanup_updates(&root);
+    assert_eq!(fs::read(&other)?, b"other");
+    fs::remove_file(other)?;
+    cleanup_updates(&root);
+    assert!(!dir.exists());
+    assert_eq!(fs::read(log)?, b"log");
+    Ok(())
+}
+
+#[test]
 fn idle_threshold_and_tick_wrap() {
     assert_eq!(remaining_idle_ms(100, 100), IDLE_MS);
     assert_eq!(remaining_idle_ms(IDLE_MS, 1), 1);

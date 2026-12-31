@@ -509,6 +509,17 @@ Section Install
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
 
+  ; The notices are now embedded. Remove legacy resources only on an
+  ; in-place upgrade of a registered Lyrlet installation.
+  ReadRegStr $0 SHCTX "${UNINSTKEY}" "InstallLocation"
+  ReadRegStr $1 SHCTX "${UNINSTKEY}" "UninstallString"
+  ${If} $0 == '"$INSTDIR"'
+  ${AndIf} $1 == '"$INSTDIR\uninstall.exe"'
+  ${AndIf} ${FileExists} "$INSTDIR\uninstall.exe"
+    Delete "$INSTDIR\LICENSE"
+    Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt"
+  ${EndIf}
+
   ; Create resources directory structure
   {{#each resources_dirs}}
     CreateDirectory "$INSTDIR\\{{this}}"
@@ -617,6 +628,13 @@ Function un.onUninstSuccess
   ${EndIf}
 
   DeleteRegKey HKCU "Software\${IDENTIFIER}"
+  Delete "$LOCALAPPDATA\${IDENTIFIER}\last-error.log"
+  ; Known diagnostics from previous releases. Leave unrelated files intact.
+  Delete "$LOCALAPPDATA\${IDENTIFIER}\last-tray.log"
+  Delete "$LOCALAPPDATA\${IDENTIFIER}\last-startup.log"
+  Delete "$LOCALAPPDATA\${IDENTIFIER}\last-soda.log"
+  Delete "$LOCALAPPDATA\${IDENTIFIER}\logs\lyrlet.log"
+  RMDir "$LOCALAPPDATA\${IDENTIFIER}\logs"
   Delete "$LOCALAPPDATA\${IDENTIFIER}\updates\pending.exe"
   Delete "$LOCALAPPDATA\${IDENTIFIER}\updates\pending.part"
   RMDir "$LOCALAPPDATA\${IDENTIFIER}\updates"

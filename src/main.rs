@@ -9,17 +9,17 @@ mod taskbar;
 mod ui;
 mod update;
 
-// 每类只保留最后一次故障，方便无控制台的发布版排查启动问题。
+// 只在出错时记录最近一次故障，不为各模块单独建文件。
 fn diagnostic(kind: &str, message: std::fmt::Arguments<'_>) {
-    eprintln!("{message}");
+    eprintln!("{kind}: {message}");
     if let Some(root) = std::env::var_os("LOCALAPPDATA") {
         let dir = std::path::PathBuf::from(root).join(desktop::APP_ID);
         if std::fs::create_dir_all(&dir).is_ok() {
             let _ = std::fs::write(
-                dir.join(format!("last-{kind}.log")),
+                dir.join("last-error.log"),
                 format!(
-                    "{:?} PID {}\n{message}\n",
-                    std::time::SystemTime::now(),
+                    "{} PID {} [{kind}]\n{message}\n",
+                    env!("CARGO_PKG_VERSION"),
                     std::process::id()
                 ),
             );
@@ -28,19 +28,7 @@ fn diagnostic(kind: &str, message: std::fmt::Arguments<'_>) {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let result = run();
-    if let Err(error) = &result
-        && let Some(root) = std::env::var_os("LOCALAPPDATA")
-    {
-        let dir = std::path::PathBuf::from(root).join(desktop::APP_ID);
-        if std::fs::create_dir_all(&dir).is_ok() {
-            let _ = std::fs::write(
-                dir.join("last-error.log"),
-                format!("PID {}\n{error:?}\n", std::process::id()),
-            );
-        }
-    }
-    result
+    run().inspect_err(|error| diagnostic("main", format_args!("{error:?}")))
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {

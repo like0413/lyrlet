@@ -60,6 +60,7 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_Media_Audio",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Com",
     "Win32_System_Variant",
@@ -75,7 +76,6 @@ identifier = "com.like0413.lyrlet"
 publisher = "like0413"
 category = "Utility"
 icons = ["assets/lyrlet.ico", "assets/tray.png"]
-resources = ["LICENSE", "docs/THIRD-PARTY-NOTICES.txt"]
 formats = ["nsis"]
 out-dir = "target/installers"
 before-packaging-command = "cargo build --release --locked -p lyrlet"

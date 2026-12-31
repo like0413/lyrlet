@@ -9,7 +9,7 @@ use std::{
     env,
     fs::{self, File},
     io,
-    os::windows::fs::OpenOptionsExt,
+    os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::Command,
     sync::mpsc::{self, Receiver, Sender},
@@ -118,12 +118,30 @@ fn installed() -> bool {
             .is_ok_and(|dir| Path::new(dir.trim_matches('"')).join("lyrlet.exe") == exe)
 }
 
-fn cache() -> Result<PathBuf> {
+fn data_dir() -> Result<PathBuf> {
     Ok(
         PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("找不到本地目录")?)
-            .join(crate::desktop::APP_ID)
-            .join("updates"),
+            .join(crate::desktop::APP_ID),
     )
+}
+
+// 只回收更新器自己的两个文件。安装器仍在运行时，留到下次检查再处理。
+fn cleanup_updates(root: &Path) {
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    let plain_dir = |path: &Path| {
+        path.symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0)
+    };
+    let dir = root.join("updates");
+    if !plain_dir(root) || !plain_dir(&dir) {
+        return;
+    }
+    for name in ["pending.part", "pending.exe"] {
+        let _ = fs::remove_file(dir.join(name));
+    }
+    let _ = fs::remove_dir(dir);
+    // 非递归删除，保留错误日志以及其他来源的文件。
+    let _ = fs::remove_dir(root);
 }
 
 struct Package {
@@ -191,9 +209,8 @@ fn download(release: Release, dir: &Path) -> Result<Package> {
 }
 
 fn check(automatic: bool, notify: &impl Fn(State)) -> Result<State> {
-    if automatic && let Ok(dir) = cache() {
-        // 上次更新进程运行期间无法删除其映像，下一次检查时回收。
-        let _ = fs::remove_file(dir.join("pending.exe"));
+    if automatic && let Ok(root) = data_dir() {
+        cleanup_updates(&root);
     }
     let mut data = Vec::new();
     http::get("api.github.com", LATEST, 1024 * 1024, &mut data)?;
@@ -204,7 +221,10 @@ fn check(automatic: bool, notify: &impl Fn(State)) -> Result<State> {
         return Ok(State::Available(release.version));
     }
     notify(State::Downloading);
-    Ok(State::Ready(download(release, &cache()?)?))
+    let root = data_dir()?;
+    let package =
+        download(release, &root.join("updates")).inspect_err(|_| cleanup_updates(&root))?;
+    Ok(State::Ready(package))
 }
 
 pub struct Updater {
@@ -371,7 +391,13 @@ impl Updater {
         if let Err(err) = pkg.launch(restart) {
             eprintln!("更新启动失败: {err}");
             // 释放失效的安装包，恢复普通退出和手动重试，避免反复启动同一个文件。
+            let root = data_dir()
+                .ok()
+                .filter(|dir| *pkg.path == *dir.join("updates/pending.exe"));
             self.state = State::Failed;
+            if let Some(root) = root {
+                cleanup_updates(&root);
+            }
             self.schedule(RETRY.as_millis() as u32);
             return false;
         }

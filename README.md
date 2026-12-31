@@ -168,6 +168,6 @@ cargo run --locked
 
 ## 📄 许可
 
-本项目的原创代码采用 [MIT 许可证](LICENSE)。图标和安装模板的许可见[第三方声明](docs/THIRD-PARTY-NOTICES.txt)。第三方依赖和素材遵循各自的许可。
+本项目的原创代码采用 [MIT 许可证](LICENSE)。图标和安装模板的许可见[第三方声明](docs/THIRD-PARTY-NOTICES.txt)。第三方依赖和素材遵循各自的许可。右键托盘图标，选择「关于 → 开源许可」即可离线查看。
 
 Lyrlet 是独立项目，与 QQ 音乐、网易云音乐、汽水音乐均无官方关联。

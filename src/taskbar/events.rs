@@ -93,6 +93,15 @@ pub(super) fn pump(
     let mut pointer = PointerState::default();
     let mut lyrics_hidden = desktop.layout.lyrics_hidden;
     let mut timer = 0;
+    // 发布版没有控制台。记录失败阶段，持续重试时限制磁盘写入频率。
+    let mut last_failure = None;
+    let mut report_failure = |stage: &str, error: &dyn std::fmt::Debug| {
+        let now = std::time::Instant::now();
+        if last_failure.is_none_or(|last| now.duration_since(last).as_secs() >= 60) {
+            crate::diagnostic("panel", format_args!("{stage} 失败，将重试挂载 {error:?}"));
+            last_failure = Some(now);
+        }
+    };
     let mut msg = MSG {
         message: REMOUNT,
         ..Default::default()
@@ -103,7 +112,7 @@ pub(super) fn pump(
             match $expr {
                 Ok(value) => value,
                 Err(error) => {
-                    eprintln!("面板操作失败，稍后重新挂载 {error}");
+                    report_failure(stringify!($expr), &error);
                     if timer == 0 {
                         timer = unsafe { SetTimer(None, 0, 1500, None) };
                         if timer == 0 {
@@ -337,7 +346,7 @@ pub(super) fn pump(
         if active && window.is_none() && (timer == 0 || retry) {
             panel.width = desktop.layout.width;
             window = Window::attach(instance, &mut panel).unwrap_or_else(|error| {
-                eprintln!("任务栏挂载失败 {error}");
+                report_failure("Window::attach", &error);
                 None
             });
             refresh = true;
