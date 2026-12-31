@@ -1,6 +1,6 @@
 mod lyrics;
 mod surface;
-use crate::layout::{BackgroundStyle, COVER_LEFT, DragLocks, HANDLE, HANDLE_LEFT, PanelWidth};
+use crate::layout::{BackgroundStyle, COVER_SIZE, DragLocks, PanelWidth, cover_left};
 use crate::media::{Action, Playback, Update};
 use cpui::{App, Bitmap, Color, FillRule, Font, FontWeight, Frame, Painter, Path, Rect, Ui};
 use cpui::{Snapshot, TextAntialias};
@@ -13,7 +13,6 @@ const DARK_INK: u32 = 0x18181b;
 const VOLUME_DURATION: Duration = Duration::from_millis(1200);
 const FADE: Duration = Duration::from_millis(280);
 // 左右内边距、封面、间距和三个控制键。
-const COVER_SIZE: f32 = 34.;
 const TEXT_HEIGHT: f32 = 36.;
 // 歌曲信息和歌词共享同一个垂直居中的文字区。
 const TITLE_TOP: f32 = 1.5;
@@ -343,16 +342,8 @@ impl Panel {
         }
     }
 
-    fn cover_left(&self) -> f32 {
-        if self.locks.position {
-            ((self.height - COVER_SIZE) / 2.).clamp(0., COVER_LEFT)
-        } else {
-            COVER_LEFT
-        }
-    }
-
     fn text_left(&self) -> f32 {
-        self.cover_left() + COVER_SIZE + 6.
+        cover_left(self.height) + COVER_SIZE + 6.
     }
 
     fn buttons_left(&self) -> f32 {
@@ -364,9 +355,6 @@ impl Panel {
         let (x, y) = point?;
         if self.showing_volume() || !(0. ..self.height).contains(&y) {
             return None;
-        }
-        if !self.locks.position && (HANDLE_LEFT..HANDLE_LEFT + HANDLE).contains(&x) {
-            return Some(3);
         }
         let x = x - self.buttons_left();
         let y = y - (self.height - BUTTON) / 2.;
@@ -804,36 +792,11 @@ impl App for Panel {
                 }
                 ui.row()
                     .size(width, self.height)
-                    .pl(if self.locks.position {
-                        self.cover_left()
-                    } else {
-                        0.
-                    })
+                    .pl(cover_left(self.height))
                     .pr(RIGHT_PAD)
                     .gap(0)
                     .items_center()
                     .children(|ui| {
-                        if !self.locks.position {
-                            ui.row()
-                                .size(COVER_LEFT, self.height)
-                                .px(HANDLE_LEFT)
-                                .children(|ui| {
-                                    ui.canvas(HANDLE, self.height).paint(|p| {
-                                        let alpha = if self.moving || p.response().hovered() {
-                                            0.70
-                                        } else {
-                                            0.25
-                                        };
-                                        let rect = Rect::new(
-                                            (HANDLE - 2.) / 2.,
-                                            (self.height - 20.) / 2.,
-                                            2.,
-                                            20.,
-                                        );
-                                        p.rounded(rect, 1., ink.alpha(alpha));
-                                    });
-                                });
-                        }
                         if let Some((cover, _)) = &self.art {
                             ui.stack()
                                 .size(COVER_SIZE, COVER_SIZE)

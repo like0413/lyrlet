@@ -127,7 +127,7 @@ fn hover_changes_only_for_interactive_targets() {
         ..Default::default()
     };
     panel.playback.enabled = [true, false, true];
-    assert_eq!(panel.hover_target(Some((7., 24.))), Some(3));
+    assert_eq!(panel.hover_target(Some((7., 24.))), None);
     panel.locks.position = true;
     for x in [7., 20., 70., 120., 185., 238.] {
         assert_eq!(panel.hover_target(Some((x, 24.))), None);
@@ -231,32 +231,23 @@ fn scrolling_keeps_glyphs_rigid() {
 }
 
 #[test]
-fn handle_brightens_only_on_hover_or_drag() {
+fn cover_layout_does_not_change_when_position_is_locked() {
     let mut panel = Panel {
         height: 48.,
         ..Default::default()
     };
     let mut ctx = Context::new(Theme::dark());
     let mut surface = Surface::new(48., 1.25).unwrap();
-    let mut sample = |x, moving| {
-        panel.moving = moving;
-        ctx.input.pointer = Some((x, 24.));
-        surface.render(&mut ctx, &mut panel, false);
-        surface.snapshot().pixels[30 * 300 + 8] & 255
-    };
-    let normal = sample(3., false);
-    let hover = sample(7., false);
-    assert!(hover > normal);
-    assert_eq!(sample(20., true), hover);
-    assert_eq!(sample(20., false), normal);
-    panel.locks.position = true;
     ctx.input.pointer = Some((7., 24.));
     surface.render(&mut ctx, &mut panel, false);
-    assert!((surface.snapshot().pixels[30 * 300 + 8] & 255) < normal);
+    let before = surface.snapshot().pixels.clone();
+    panel.locks.position = true;
+    surface.render(&mut ctx, &mut panel, false);
+    assert_eq!(surface.snapshot().pixels, before);
 }
 
 #[test]
-fn locked_cover_has_equal_margins() {
+fn cover_has_equal_margins() {
     for (height, scale) in [(40., 1.), (48., 1.25), (48., 1.5), (52., 2.)] {
         let mut panel = Panel {
             height,
@@ -587,7 +578,8 @@ fn long_title_scrolls_inside_its_row_and_pauses() {
     for (i, (a, b)) in first.iter().zip(&moving).enumerate() {
         if a != b {
             assert!(
-                (67..172).contains(&(i % 300)) && i / 300 < 33,
+                ((panel.text_left() * 1.25).floor() as usize..172).contains(&(i % 300))
+                    && i / 300 < 33,
                 "unexpected change at {},{}",
                 i % 300,
                 i / 300

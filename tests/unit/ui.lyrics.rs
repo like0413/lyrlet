@@ -52,13 +52,14 @@ fn lyrics_and_track_share_vertical_alignment() {
             panel.apply(Update::Track(title.into(), artist.into()));
             panel.apply(Update::Playback(Playback::playing_for_test()));
             let now = Instant::now();
+            let text_start = (panel.text_left() * scale).round() as usize;
             let bounds = |frame: &Snapshot| {
                 let active: Vec<_> = frame
                     .pixels
                     .chunks_exact(frame.width as usize)
                     .enumerate()
                     .filter(|(_, r)| {
-                        r[(54. * scale) as usize..(130. * scale) as usize]
+                        r[text_start..(130. * scale) as usize]
                             .iter()
                             .any(|c| c & 255 > 100)
                     })

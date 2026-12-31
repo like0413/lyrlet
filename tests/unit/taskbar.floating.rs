@@ -69,7 +69,7 @@ fn floating_smoke() -> Result<()> {
     let mut ctx = panel_context(false);
     w.render(&mut ctx, &mut panel, None, true)?;
     let bar = w.monitor.bar_rect()?;
-    let grip = (layout::COVER_LEFT * 0.5 * w.scale).round() as i32;
+    let grip = (panel.height * 0.5 * w.scale).round() as i32;
     let mut rect = RECT::default();
     unsafe {
         GetWindowRect(w.hwnd, &mut rect)?;
@@ -79,9 +79,9 @@ fn floating_smoke() -> Result<()> {
         hwnd: w.hwnd,
         pt: POINT {
             x: rect.left + grip,
-            y: rect.top + 10,
+            y: rect.top + original / 2,
         },
-        lParam: LPARAM((10 << 16) + grip as isize),
+        lParam: LPARAM(((original as isize / 2) << 16) + grip as isize),
         ..Default::default()
     };
     w.pointer(&msg, &mut ctx, &mut panel)?;

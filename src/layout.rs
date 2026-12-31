@@ -14,9 +14,23 @@ use windows::{
 mod buttons;
 mod settings;
 
-pub const COVER_LEFT: f32 = 14.;
-pub const HANDLE: f32 = 6.;
-pub const HANDLE_LEFT: f32 = (COVER_LEFT - HANDLE) / 2.;
+pub const COVER_SIZE: f32 = 34.;
+
+pub fn cover_left(height: f32) -> f32 {
+    ((height - COVER_SIZE) / 2.).clamp(0., 14.)
+}
+
+fn cover_rect(height: f32, scale: f32) -> RECT {
+    let x = cover_left(height);
+    let y = (height - COVER_SIZE) / 2.;
+    RECT {
+        left: (x * scale).round() as i32,
+        top: (y * scale).round() as i32,
+        right: ((x + COVER_SIZE) * scale).round() as i32,
+        bottom: ((y + COVER_SIZE) * scale).round() as i32,
+    }
+}
+
 const EDGE: f32 = 6.;
 const SNAP: f32 = 10.;
 const FULL_RANGE: u32 = 100_000;
@@ -578,31 +592,29 @@ impl Monitor {
 
     pub fn drag_at(
         &self,
-        x: i32,
+        local: POINT,
+        height: f32,
         screen_x: i32,
         width: PanelWidth,
         scale: f32,
         locks: DragLocks,
     ) -> Option<Drag> {
         let p = self.applied?;
+        let x = local.x;
         if x < p.left || x >= p.right {
             return None;
         }
         let position = self.bounds.position;
         let edge = (EDGE * scale).round() as i32;
-        let left_edge = if locks.position {
-            edge
-        } else {
-            (HANDLE_LEFT * scale).round() as i32
-        };
+        let cover = cover_rect(height, scale);
         let grip = if !locks.position
-            && x >= (HANDLE_LEFT * scale).round() as i32
-            && x < ((HANDLE_LEFT + HANDLE) * scale).round() as i32
+            && (cover.left..cover.right).contains(&x)
+            && (cover.top..cover.bottom).contains(&local.y)
         {
             Grip::Move
         } else if locks.width {
             return None;
-        } else if (self.floating || position != Left) && x - p.left < left_edge {
+        } else if (self.floating || position != Left) && x - p.left < edge {
             Grip::ResizeLeft
         } else if (self.floating || position != Right) && p.right - x <= edge {
             Grip::ResizeRight
@@ -628,11 +640,10 @@ impl Monitor {
         let b = &mut self.bounds;
         let width = drag.origin.width;
         let x = b.position.x(b.bar, b.tray, width);
-        // 任务栏优先时，不能将手柄放在已被图标占用的位置。
+        // 任务栏优先时，保证封面中心可见，避免拖动后无法再次移动。
         let (left, right) = b.position.clip(x, width, &mut b.occupied);
-        if left > (HANDLE_LEFT * scale).round() as i32
-            || right < ((HANDLE_LEFT + HANDLE) * scale).round() as i32
-        {
+        let cover = cover_rect(b.height as f32 / scale, scale);
+        if !(left..right).contains(&((cover.left + cover.right) / 2)) {
             b.position = drag.position;
         }
         self.place(hwnd, width, false)?;

@@ -109,9 +109,17 @@ fn desktop_smoke() -> Result<()> {
             (0, end, -50)
         };
         let hit = |x| {
-            window
-                .monitor
-                .drag_at(x, 500, panel.width, window.scale, panel.locks)
+            window.monitor.drag_at(
+                POINT {
+                    x,
+                    y: window.height / 2,
+                },
+                panel.height,
+                500,
+                panel.width,
+                window.scale,
+                panel.locks,
+            )
         };
         assert!(hit(fixed).is_none());
         let mut ctx = panel_context(false);
@@ -145,21 +153,36 @@ fn desktop_smoke() -> Result<()> {
         panel.width = layout.width;
         window.render(&mut ctx, &mut panel, None, false)?;
     }
-    // 模拟从左侧移到自定义位置，两侧都能调宽，手柄仍能继续移动。
+    // 模拟从左侧移到自定义位置，两侧都能调宽，拖动封面仍能继续移动。
     layout.select("left");
     window.monitor.update(window.hwnd, layout, false)?;
     let mut ctx = panel_context(false);
-    let handle = (layout::COVER_LEFT / 2. * window.scale).round() as i32;
+    let handle = (panel.height / 2. * window.scale).round() as i32;
     let mut msg = MSG {
         hwnd: window.hwnd,
         message: WM_LBUTTONDOWN,
-        lParam: LPARAM(handle as isize),
+        lParam: LPARAM(((window.height as isize / 2) << 16) + handle as isize),
         pt: POINT {
             x: window.monitor.bar_rect()?.left + 100,
             y: window.monitor.bar_rect()?.top + 1,
         },
         ..Default::default()
     };
+    for y in [0, window.height - 1] {
+        assert!(
+            window
+                .monitor
+                .drag_at(
+                    POINT { x: handle, y },
+                    panel.height,
+                    100,
+                    panel.width,
+                    window.scale,
+                    panel.locks
+                )
+                .is_none()
+        );
+    }
     let edge = panel.width.pixels(window.scale) - 1;
     for position in [true, false] {
         for width in [true, false] {
@@ -167,7 +190,17 @@ fn desktop_smoke() -> Result<()> {
             let hit = |x| {
                 window
                     .monitor
-                    .drag_at(x, 100, panel.width, window.scale, locks)
+                    .drag_at(
+                        POINT {
+                            x,
+                            y: window.height / 2,
+                        },
+                        panel.height,
+                        100,
+                        panel.width,
+                        window.scale,
+                        locks,
+                    )
                     .map(|d| d.moving())
             };
             assert_eq!(hit(handle), (!position).then_some(true));
@@ -180,7 +213,7 @@ fn desktop_smoke() -> Result<()> {
     };
     for x in [handle, panel.width.pixels(window.scale) - 1] {
         let mut locked = MSG {
-            lParam: LPARAM(x as isize),
+            lParam: LPARAM(((window.height as isize / 2) << 16) + x as isize),
             ..msg
         };
         window.pointer(&locked, &mut ctx, &mut panel)?;
@@ -215,7 +248,17 @@ fn desktop_smoke() -> Result<()> {
     let hit = |x| {
         window
             .monitor
-            .drag_at(x, 0, panel.width, window.scale, panel.locks)
+            .drag_at(
+                POINT {
+                    x,
+                    y: window.height / 2,
+                },
+                panel.height,
+                0,
+                panel.width,
+                window.scale,
+                panel.locks,
+            )
             .unwrap()
             .moving()
     };

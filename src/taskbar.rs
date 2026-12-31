@@ -365,8 +365,14 @@ impl Window {
                 panel.width,
             )
         } else {
-            self.monitor
-                .drag_at(x, msg.pt.x, panel.width, self.scale, panel.locks)
+            self.monitor.drag_at(
+                local,
+                panel.height,
+                msg.pt.x,
+                panel.width,
+                self.scale,
+                panel.locks,
+            )
         };
         if msg.message == WM_MOUSEMOVE {
             let cursor = match self.drag.or(grip.filter(|_| !ctx.input.down)) {
