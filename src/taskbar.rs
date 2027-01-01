@@ -196,7 +196,7 @@ impl Window {
         let capsule = self.desktop_capsule && self.float.is_some();
         let shape_changed = panel.capsule != capsule;
         panel.capsule = capsule;
-        panel.resizing = self.drag.is_some_and(|d| !d.moving());
+        panel.resizing = !panel.moving && self.drag.is_some_and(|d| !d.moving());
         panel.advance(std::time::Instant::now());
         let width = panel.width.pixels(self.scale);
         let resizing = self.monitor.needs_resize(width);

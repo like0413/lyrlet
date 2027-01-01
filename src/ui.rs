@@ -371,7 +371,7 @@ impl Panel {
     }
 
     fn text_left(&self) -> f32 {
-        cover_left(self.height) + COVER_SIZE + 6.
+        crate::layout::text_left(self.height)
     }
 
     fn buttons_left(&self) -> f32 {

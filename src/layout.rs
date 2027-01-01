@@ -20,15 +20,16 @@ pub fn cover_left(height: f32) -> f32 {
     ((height - COVER_SIZE) / 2.).clamp(0., 14.)
 }
 
-pub(crate) fn cover_rect(height: f32, scale: f32) -> RECT {
-    let x = cover_left(height);
-    let y = (height - COVER_SIZE) / 2.;
-    RECT {
-        left: (x * scale).round() as i32,
-        top: (y * scale).round() as i32,
-        right: ((x + COVER_SIZE) * scale).round() as i32,
-        bottom: ((y + COVER_SIZE) * scale).round() as i32,
-    }
+pub(crate) fn text_left(height: f32) -> f32 {
+    cover_left(height) + COVER_SIZE + 6.
+}
+
+// 封面和周围留白共用点击区域，右界与歌词悬停区域相接。
+pub(crate) fn cover_hit(local: POINT, height: f32, scale: f32) -> bool {
+    local.x >= 0
+        && local.y >= 0
+        && (local.x as f32 / scale) < text_left(height)
+        && local.y < (height * scale).round() as i32
 }
 
 const EDGE: f32 = 6.;
@@ -711,15 +712,12 @@ impl Monitor {
         }
         let position = self.bounds.position;
         let edge = (EDGE * scale).round() as i32;
-        let cover = cover_rect(height, scale);
-        let grip = if (cover.left..cover.right).contains(&x)
-            && (cover.top..cover.bottom).contains(&local.y)
-        {
-            Grip::Move
-        } else if (self.floating || position != Left) && x - p.left < edge {
+        let grip = if (self.floating || position != Left) && x - p.left < edge {
             Grip::ResizeLeft
         } else if (self.floating || position != Right) && p.right - x <= edge {
             Grip::ResizeRight
+        } else if cover_hit(local, height, scale) {
+            Grip::Move
         } else {
             return None;
         };

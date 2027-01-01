@@ -167,3 +167,17 @@ fn desktop_corners_keep_opposite_anchor_and_original_minimum() {
     assert!(Corner::hit(POINT { x: 1, y: 30 }, size, 1.25).is_none());
     assert!(Corner::hit(POINT { x: 150, y: 0 }, size, 1.25).is_none());
 }
+
+#[test]
+fn cover_click_includes_padding_but_stops_before_text() {
+    for scale in [1., 1.25, 1.5, 2.] {
+        let right = (47_f32 * scale).ceil() as i32;
+        let bottom = (48. * scale) as i32;
+        let hit = |x, y| cover_hit(POINT { x, y }, 48., scale);
+        for x in [0, 1, right - 1] {
+            assert!(hit(x, 0) && hit(x, bottom - 1));
+            assert!(!hit(x, -1) && !hit(x, bottom));
+        }
+        assert!(!hit(-1, 10) && !hit(right, 10));
+    }
+}

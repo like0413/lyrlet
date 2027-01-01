@@ -128,7 +128,7 @@ fn desktop_smoke() -> Result<()> {
                 window.scale,
             )
         };
-        assert!(hit(fixed).is_none());
+        assert_eq!(hit(fixed).map(|d| d.moving()), (fixed == 0).then_some(true));
         let mut ctx = panel_context(false);
         let mut msg = MSG {
             hwnd: window.hwnd,
@@ -186,7 +186,7 @@ fn desktop_smoke() -> Result<()> {
                     panel.width,
                     window.scale,
                 )
-                .is_none()
+                .is_some_and(|d| d.moving())
         );
     }
     let edge = panel.width.pixels(window.scale) - 1;

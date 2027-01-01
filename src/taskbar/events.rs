@@ -47,15 +47,17 @@ impl Press {
     }
 }
 
+fn on_cover(msg: &MSG, height: f32, scale: f32) -> bool {
+    let local = POINT {
+        x: msg.lParam.0 as i16 as i32,
+        y: (msg.lParam.0 >> 16) as i16 as i32,
+    };
+    layout::cover_hit(local, height, scale)
+}
+
 fn auxiliary(msg: &MSG, height: f32, scale: f32) -> Option<Gesture> {
     match msg.message {
-        WM_RBUTTONDOWN | WM_RBUTTONUP => {
-            let rect = layout::cover_rect(height, scale);
-            let x = msg.lParam.0 as i16 as i32;
-            let y = (msg.lParam.0 >> 16) as i16 as i32;
-            ((rect.left..rect.right).contains(&x) && (rect.top..rect.bottom).contains(&y))
-                .then_some(Gesture::Right)
-        }
+        WM_RBUTTONDOWN | WM_RBUTTONUP => on_cover(msg, height, scale).then_some(Gesture::Right),
         WM_MBUTTONDOWN | WM_MBUTTONUP => Some(Gesture::Middle),
         WM_XBUTTONDOWN | WM_XBUTTONUP => match msg.wParam.0 >> 16 {
             1 => Some(Gesture::Back),
@@ -415,6 +417,7 @@ pub(super) fn pump(
                 && matches!(msg.message, WM_MOUSEMOVE | WM_LBUTTONUP)
             {
                 if press.moved(msg.pt) {
+                    panel.moving = w.drag.is_some_and(|drag| drag.moving());
                     pointer.cover = None;
                     pointer.cancel_click(w.hwnd);
                 } else if msg.message == WM_LBUTTONUP {
@@ -456,12 +459,16 @@ pub(super) fn pump(
                 if msg.message == WM_LBUTTONDOWN {
                     pointer.cover = panel
                         .session
-                        .filter(|_| w.drag.is_some_and(|d| d.moving()))
+                        .filter(|_| w.drag.is_some() && on_cover(&msg, panel.height, w.scale))
                         .map(|session| Press {
                             session,
                             point: msg.pt,
                             time: msg.time,
                         });
+                    // 缩放热区也接受封面点击，超过拖动阈值后才进入缩放。
+                    if pointer.cover.is_some() {
+                        panel.moving = true;
+                    }
                     if let (Some(first), Some(second)) = (pointer.pending, pointer.cover)
                         && first.pairs(second)
                     {
