@@ -16,6 +16,23 @@ fn blend_text(dest: &mut [u32], bg: &[u32], mask: &[u32]) {
 }
 
 #[test]
+fn tab_progress_keeps_original_cover_color_even_in_light_mode() {
+    let mut panel = Panel {
+        system_light: true,
+        background: BackgroundStyle::Transparent,
+        ..Default::default()
+    };
+    panel.apply(Update::Progress(crate::media::Timeline::test(0.5)));
+    for theme in [None, Some(0xffffff), Some(0), Some(0xef4444)] {
+        panel.theme = theme;
+        assert_eq!(
+            panel.tab_progress().unwrap().1,
+            theme.unwrap_or(DEFAULT_PROGRESS)
+        );
+    }
+}
+
+#[test]
 fn new_theme_recolors_only_the_existing_line() {
     let mut panel = Panel {
         width: PanelWidth::clamped(WIDTH as u32),

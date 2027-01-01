@@ -234,9 +234,44 @@ fn tab_sampling_smoke() -> super::super::Result<()> {
             wParam: WPARAM(super::super::tab::TIMER),
             ..Default::default()
         };
-        watch.update(&msg, strip, Some(0x56e4cb), &mut colors);
+        watch.update(&msg, strip, &mut colors.track);
         assert_eq!(colors.track, [0xffdadada, 0xff252525][i]);
-        assert_ne!(colors.track, colors.played);
+        assert_eq!(colors.played, 0xff56e4cb);
     }
     Ok(())
+}
+
+#[test]
+fn both_halos_fade_inward_and_follow_seeks_on_all_edges() {
+    for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
+        let rect = edge.rect(160, 48, 2);
+        let bounds = edge.inner_strip(rect, 0, 6);
+        let w = bounds.right - bounds.left;
+        let h = bounds.bottom - bounds.top;
+        let mut pixels = vec![0; (w * h) as usize];
+        let at = |along: i32, depth: i32| match edge {
+            Edge::Left => ((h - 1 - along) * w + depth) as usize,
+            Edge::Right => ((h - 1 - along) * w + w - 1 - depth) as usize,
+            Edge::Top => (depth * w + along) as usize,
+            Edge::Bottom => ((h - 1 - depth) * w + along) as usize,
+        };
+        for fraction in [1., 0.5, 0.] {
+            paint_halo(
+                &mut pixels,
+                w,
+                h,
+                edge,
+                Tab::new(rect, fraction, Colors::default()),
+            );
+            let end = edge.tab_length(160, 48) - 1;
+            for (along, played) in [(0, fraction > 0.), (end, fraction == 1.)] {
+                let expected = Colors::default().halo(0.5 / 6., if played { 1. } else { 0. });
+                assert_ne!(expected, 0);
+                assert_eq!(pixels[at(along, 0)], expected);
+                for d in 1..6 {
+                    assert!(pixels[at(along, d - 1)] >> 24 > pixels[at(along, d)] >> 24);
+                }
+            }
+        }
+    }
 }

@@ -151,7 +151,7 @@ impl Panel {
     pub fn tab_progress(&self) -> Option<(f64, u32)> {
         self.timeline
             .filter(|t| t.duration_ms > 0)
-            .map(|_| (self.progress, self.progress_color()))
+            .map(|_| (self.progress, self.theme.unwrap_or(DEFAULT_PROGRESS)))
     }
 
     fn progress_pixels(&self, width: u32) -> u32 {

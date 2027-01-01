@@ -226,13 +226,14 @@ fn floating_smoke() -> Result<()> {
     assert!(w.slide_offset().is_none());
     panel.apply(Update::Progress(media::Timeline::test(0.5)));
     w.sync_tab_progress(&panel, &msg)?;
-    assert!(w.behavior.tab_watch.is_some());
+    assert!(w.behavior.tab_watch.as_ref().unwrap().glow.is_some());
     w.layer
         .verify_edge_progress(w.height, w.behavior.tab_colors, true);
     w.sync_progress_timer(&panel)?;
     assert!(!w.progress_timer && w.collapsed());
     panel.apply(Update::Track("无进度".into(), "歌手".into()));
     w.sync_tab_progress(&panel, &msg)?;
+    assert!(w.behavior.tab_watch.as_ref().unwrap().glow.is_some());
     w.layer
         .verify_edge_progress(w.height, w.behavior.tab_colors, false);
     msg.message = WM_MOUSEMOVE;

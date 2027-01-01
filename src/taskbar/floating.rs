@@ -909,23 +909,29 @@ impl Window {
         };
         let progress = panel.tab_progress();
         let previous = self.edge_tab(edge);
-        self.behavior.tab_fraction = progress.map_or(0., |p| p.0);
+        if let Some((fraction, theme)) = progress {
+            self.behavior.tab_fraction = fraction;
+            self.behavior.tab_colors.played = 0xff000000 | theme;
+        } else {
+            self.behavior.tab_fraction = 0.;
+        }
         if !f.hidden || f.slide.is_some() || self.behavior.hidden {
             self.behavior.tab_watch = None;
             return Ok(());
         }
-        let strip = edge.sample_rect(previous.rect);
+        let depth = (6. * self.desktop_dpi).round().max(1.) as i32;
+        let strip = edge.inner_strip(previous.rect, depth + 1, 1);
+        let position = f.position;
         let watch = self
             .behavior
             .tab_watch
             .get_or_insert_with(|| tab::Watch::new(self.hwnd));
-        watch.update(
-            msg,
-            strip,
-            progress.map(|p| p.1),
-            &mut self.behavior.tab_colors,
-        );
-        if previous != self.edge_tab(edge) {
+        watch.update(msg, strip, &mut self.behavior.tab_colors.track);
+        let current = self.edge_tab(edge);
+        if let Some(watch) = &mut self.behavior.tab_watch {
+            layer::TabGlow::sync(&mut watch.glow, self.hwnd, position, edge, current, depth);
+        }
+        if previous != current {
             self.present_tab(true)?;
         }
         Ok(())

@@ -41,27 +41,27 @@ impl Edge {
         }
     }
 
-    // 取朝向屏幕内部、与细条相隔一个像素的行或列。
-    pub(super) fn sample_rect(self, tab: RECT) -> RECT {
+    // 朝屏幕内部的平行区域。取色时跳过整个光晕，避免采到自身。
+    pub(super) fn inner_strip(self, tab: RECT, gap: i32, width: i32) -> RECT {
         match self {
             Self::Left => RECT {
-                left: tab.right + 1,
-                right: tab.right + 2,
+                left: tab.right + gap,
+                right: tab.right + gap + width,
                 ..tab
             },
             Self::Right => RECT {
-                left: tab.left - 2,
-                right: tab.left - 1,
+                left: tab.left - gap - width,
+                right: tab.left - gap,
                 ..tab
             },
             Self::Top => RECT {
-                top: tab.bottom + 1,
-                bottom: tab.bottom + 2,
+                top: tab.bottom + gap,
+                bottom: tab.bottom + gap + width,
                 ..tab
             },
             Self::Bottom => RECT {
-                top: tab.top - 2,
-                bottom: tab.top - 1,
+                top: tab.top - gap - width,
+                bottom: tab.top - gap,
                 ..tab
             },
         }
@@ -104,39 +104,28 @@ fn track_color(samples: &Samples, previous: u32) -> u32 {
     }
 }
 
-fn played_color(theme: u32, track: u32, samples: &Samples) -> u32 {
-    let base = luminance(track);
-    let quality = |rgb| {
-        let lum = luminance(rgb);
-        contrast(lum, base).min(score(lum, samples)).min(3.)
-    };
-    let mut best = theme | 0xff000000;
-    let mut rating = quality(best);
-    // 优先保留原色。沿原色到黑、白两条路径找满足双重对比度的最小调整。
-    for n in 1..=32 {
-        if rating >= 3. {
-            break;
-        }
-        for target in [0, 255] {
-            let channel = |shift: u32| {
-                let v = (theme >> shift) & 255;
-                ((v * (32 - n) + target * n + 16) / 32) << shift
-            };
-            let rgb = 0xff000000 | channel(16) | channel(8) | channel(0);
-            let q = quality(rgb);
-            if q > rating {
-                best = rgb;
-                rating = q;
-            }
-        }
-    }
-    best
-}
-
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Colors {
     pub track: u32,
     pub played: u32,
+}
+
+impl Colors {
+    // 两段柔光叠加在反差阴影上。返回分层窗口所需的预乘 BGRA。
+    pub(super) fn halo(self, distance: f32, played: f32) -> u32 {
+        let fade = (1. - distance).clamp(0., 1.);
+        let glow = (0.32 + 0.24 * played) * fade * fade;
+        let shadow = 0.38 * fade.powi(3) * (1. - glow);
+        let neutral = if self.track == DARK { 0. } else { 255. };
+        let channel = |shift: u32| {
+            let theme = ((self.played >> shift) & 255) as f32;
+            let track = ((self.track >> shift) & 255) as f32;
+            let color = track + (theme - track) * played;
+            ((color * glow + neutral * shadow).round() as u32) << shift
+        };
+        let alpha = ((glow + shadow) * 255.).round() as u32;
+        (alpha << 24) | channel(16) | channel(8) | channel(0)
+    }
 }
 
 impl Default for Colors {
@@ -169,7 +158,7 @@ pub(super) struct Watch {
     strip: Option<RECT>,
     buffer: Option<layer::Layer>,
     samples: Option<Samples>,
-    theme: Option<u32>,
+    pub(super) glow: Option<layer::TabGlow>,
 }
 
 impl Drop for Watch {
@@ -202,14 +191,12 @@ impl Watch {
                 strip: None,
                 buffer: None,
                 samples: None,
-                theme: None,
+                glow: None,
             }
         }
     }
 
-    pub fn update(&mut self, msg: &MSG, strip: RECT, theme: Option<u32>, colors: &mut Colors) {
-        let mut changed = self.theme != theme;
-        self.theme = theme;
+    pub fn update(&mut self, msg: &MSG, strip: RECT, track: &mut u32) {
         let moved = self.strip.replace(strip) != Some(strip);
         let tick = msg.message == WM_TIMER && msg.hwnd == self.hwnd && msg.wParam.0 == TIMER;
         if moved || msg.message == FOREGROUND || tick {
@@ -228,14 +215,9 @@ impl Watch {
                     .is_none_or(|old| old.iter().zip(samples).any(|(a, b)| (a - b).abs() > 0.025))
                 {
                     self.samples = Some(samples);
-                    colors.track = track_color(&samples, colors.track);
-                    changed = true;
+                    *track = track_color(&samples, *track);
                 }
             }
-        }
-        if changed && let Some(rgb) = theme {
-            colors.played =
-                played_color(rgb, colors.track, self.samples.as_ref().unwrap_or(&[1.; 7]));
         }
     }
 }

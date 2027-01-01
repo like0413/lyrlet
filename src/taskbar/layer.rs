@@ -5,7 +5,7 @@ use windows::{
     core::{Error, Result},
 };
 
-use super::tab::Colors;
+use super::tab::{Colors, Edge};
 
 // 动画和静止时共用像素边界，滑动结束时细条不会闪回单色。
 #[derive(Clone, Copy, PartialEq)]
@@ -429,6 +429,118 @@ fn overlay_window(width: i32, height: i32) -> Result<HWND> {
             None,
             None,
         )
+    }
+}
+
+// 光晕只占实线内侧的一小块，不改变细条的命中区域。
+pub(super) struct TabGlow {
+    hwnd: HWND,
+    layer: Layer,
+    bounds: RECT,
+    last: Option<(Edge, Tab)>,
+}
+
+impl Drop for TabGlow {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+impl TabGlow {
+    pub(super) fn sync(
+        slot: &mut Option<Self>,
+        panel: HWND,
+        position: (i32, i32),
+        edge: Edge,
+        tab: Tab,
+        depth: i32,
+    ) {
+        let mut bounds = edge.inner_strip(tab.rect, 0, depth);
+        bounds.left += position.0;
+        bounds.right += position.0;
+        bounds.top += position.1;
+        bounds.bottom += position.1;
+        if slot.as_ref().is_none_or(|g| g.bounds != bounds) {
+            *slot = Self::new(bounds).ok();
+        }
+        if let Some(g) = slot
+            && g.last != Some((edge, tab))
+            && g.draw(panel, edge, tab).is_err()
+        {
+            // 装饰层失败时仍保留实线进度。
+            *slot = None;
+        }
+    }
+
+    fn new(bounds: RECT) -> Result<Self> {
+        let w = bounds.right - bounds.left;
+        let h = bounds.bottom - bounds.top;
+        Ok(Self {
+            layer: Layer::new(w, h)?,
+            hwnd: overlay_window(w, h)?,
+            bounds,
+            last: None,
+        })
+    }
+
+    fn draw(&mut self, panel: HWND, edge: Edge, tab: Tab) -> Result<()> {
+        let (w, h) = (self.layer.stride as i32, self.layer.height as i32);
+        // SAFETY: 位图与光晕矩形等大，窗口线程独占，所有像素均在提交前重写。
+        let pixels = unsafe {
+            std::slice::from_raw_parts_mut(self.layer.bits, self.layer.stride * self.layer.height)
+        };
+        paint_halo(pixels, w, h, edge, tab);
+        self.layer.submit(self.hwnd, SIZE { cx: w, cy: h }, None)?;
+        if self.last.is_none() {
+            unsafe {
+                SetWindowPos(
+                    self.hwnd,
+                    Some(panel),
+                    self.bounds.left,
+                    self.bounds.top,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                )?;
+            }
+        }
+        self.last = Some((edge, tab));
+        Ok(())
+    }
+}
+
+fn paint_halo(pixels: &mut [u32], w: i32, h: i32, edge: Edge, tab: Tab) {
+    let vertical = matches!(edge, Edge::Left | Edge::Right);
+    let depth = if vertical { w } else { h };
+    let (filled, length) = if vertical {
+        (tab.rect.bottom - tab.fill.top, h)
+    } else {
+        (tab.fill.right - tab.rect.left, w)
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let inward = match edge {
+                Edge::Left => x,
+                Edge::Right => w - 1 - x,
+                Edge::Top => y,
+                Edge::Bottom => h - 1 - y,
+            };
+            // 贴近实线时保持分界，越向外扩散，两段柔光过渡越柔和。
+            let along = if vertical { h - 1 - y } else { x };
+            let played = if filled == 0 {
+                0.
+            } else if filled == length {
+                1.
+            } else {
+                let delta = (filled - along) as f32 - 0.5;
+                (0.5 + delta / (1. + inward as f32)).clamp(0., 1.)
+            };
+            pixels[(y * w + x) as usize] = tab
+                .colors
+                .halo((inward as f32 + 0.5) / depth as f32, played);
+        }
     }
 }
 
