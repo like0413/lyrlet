@@ -53,7 +53,14 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
     let legacy = Layout::read(&key);
     assert_eq!(legacy.background, BackgroundStyle::Transparent);
     assert_eq!(legacy.background_transparency, 100);
-    legacy.write(&key)?;
+    let adjusted = Layout {
+        background_transparency: 53,
+        ..legacy
+    };
+    adjusted.write(&key, Some(legacy))?;
+    assert_eq!(Layout::read(&key), adjusted);
+    assert!(key.get_u32("panelWidth").is_err());
+    legacy.write(&key, None)?;
     assert_eq!(Layout::read(&key), legacy);
     key.set_u32("lyricsCentered", 1)?;
     assert_eq!(
@@ -61,7 +68,7 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
         LyricsAlignment::Center
     );
     key.set_u32("mouseDouble", MouseAction::Toggle as u32)?;
-    layout.write(&key)?;
+    layout.write(&key, Some(legacy))?;
     assert_eq!(Layout::read(&key), layout);
     let custom = Layout {
         position: Left,
@@ -74,9 +81,9 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
         taskbar_offset: -1662,
         ..custom
     };
-    manual.write(&key)?;
+    manual.write(&key, None)?;
     assert_eq!(Layout::read(&key), manual);
-    custom.write(&key)?;
+    custom.write(&key, None)?;
     assert_eq!(Layout::read(&key), custom);
     key.set_string("position", "custom")?;
     key.set_u32("panelOffset", 75000)?;

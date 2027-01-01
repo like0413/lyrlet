@@ -34,6 +34,7 @@ const CLASS: windows::core::PCWSTR = w!("LyrletPanel");
 mod events;
 mod floating;
 mod layer;
+mod tab;
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // SAFETY: 系统在窗口所属线程调用，像素由分层窗口保留。
@@ -108,6 +109,7 @@ struct Window {
 }
 impl Drop for Window {
     fn drop(&mut self) {
+        self.behavior.tab_watch = None;
         // SAFETY: 只销毁本线程创建且仍有效的子窗口。
         unsafe {
             if IsWindow(Some(self.hwnd)).as_bool() {

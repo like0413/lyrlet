@@ -1,4 +1,4 @@
-use super::*;
+use super::{tab::Edge, *};
 use windows::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
     RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEMOUSE, RegisterRawInputDevices,
@@ -20,6 +20,9 @@ pub(super) struct Behavior {
     horizontal: Option<layer::Guide>,
     fold: Option<Slide>,
     pub folded: f32,
+    pub tab_watch: Option<tab::Watch>,
+    tab_colors: tab::Colors,
+    tab_fraction: f64,
 }
 
 fn covers_monitor(client: RECT, screen: RECT) -> bool {
@@ -147,24 +150,6 @@ impl Slide {
         let t = (self.start.elapsed().as_secs_f32() / 0.18).min(1.);
         let target = if hidden { 0. } else { 1. };
         (target + (self.from - target) * (1. - t).powi(3), t >= 1.)
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Edge {
-    Left,
-    Right,
-    Top,
-    Bottom,
-}
-
-impl Edge {
-    fn tab_length(self, width: i32, height: i32) -> i32 {
-        match self {
-            Self::Top => (2 * height).min(width),
-            Self::Bottom => height.min(width),
-            Self::Left | Self::Right => height,
-        }
     }
 }
 
@@ -434,7 +419,7 @@ impl Window {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
         } else if self.collapsed() {
-            self.present_tab()?;
+            self.present_tab(false)?;
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             }
@@ -645,7 +630,7 @@ impl Window {
         self.monitor.float_at(p.x, width);
         if hidden {
             self.shadow = None;
-            self.present_tab()?;
+            self.present_tab(false)?;
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             }
@@ -697,7 +682,7 @@ impl Window {
         let width_changed = self.tab_width != layout.tab_width;
         self.tab_width = layout.tab_width;
         if width_changed && self.collapsed() && self.slide_offset().is_none() {
-            self.present_tab()?;
+            self.present_tab(false)?;
         }
         let capsule_changed = self.desktop_capsule != layout.desktop_capsule;
         self.desktop_capsule = layout.desktop_capsule;
@@ -881,7 +866,7 @@ impl Window {
         };
         Some(layer::EdgeTransition {
             offset: POINT { x, y },
-            tab: self.tab_rect(f.edge?),
+            tab: self.edge_tab(f.edge?),
             visible,
         })
     }
@@ -896,7 +881,7 @@ impl Window {
             }
             f.slide = None;
             if f.hidden {
-                return self.present_tab();
+                return self.present_tab(false);
             }
         }
         self.sync_shadow();
@@ -908,26 +893,45 @@ impl Window {
             .clamp(1, self.height.min(self.monitor.clip().right))
     }
 
-    fn tab_rect(&self, edge: Edge) -> RECT {
-        let w = self.monitor.clip().right;
-        let h = self.height;
-        let t = self.tab_size();
-        let length = edge.tab_length(w, h);
-        let (x, y, tw, th) = match edge {
-            Edge::Left => (0, 0, t, length),
-            Edge::Right => (w - t, 0, t, length),
-            Edge::Top => ((w - length) / 2, 0, length, t),
-            Edge::Bottom => ((w - length) / 2, h - t, length, t),
-        };
-        RECT {
-            left: x,
-            top: y,
-            right: x + tw,
-            bottom: y + th,
-        }
+    fn edge_tab(&self, edge: Edge) -> layer::Tab {
+        layer::Tab::new(
+            edge.rect(self.monitor.clip().right, self.height, self.tab_size()),
+            self.behavior.tab_fraction,
+            self.behavior.tab_colors,
+        )
     }
 
-    fn present_tab(&mut self) -> Result<()> {
+    pub(super) fn sync_tab_progress(&mut self, panel: &Panel, msg: &MSG) -> Result<()> {
+        let Some(f) = &self.float else { return Ok(()) };
+        let Some(edge) = f.edge else {
+            self.behavior.tab_watch = None;
+            return Ok(());
+        };
+        let progress = panel.tab_progress();
+        let previous = self.edge_tab(edge);
+        self.behavior.tab_fraction = progress.map_or(0., |p| p.0);
+        if !f.hidden || f.slide.is_some() || self.behavior.hidden {
+            self.behavior.tab_watch = None;
+            return Ok(());
+        }
+        let strip = edge.sample_rect(previous.rect);
+        let watch = self
+            .behavior
+            .tab_watch
+            .get_or_insert_with(|| tab::Watch::new(self.hwnd));
+        watch.update(
+            msg,
+            strip,
+            progress.map(|p| p.1),
+            &mut self.behavior.tab_colors,
+        );
+        if previous != self.edge_tab(edge) {
+            self.present_tab(true)?;
+        }
+        Ok(())
+    }
+
+    fn present_tab(&mut self, partial: bool) -> Result<()> {
         if let Some(edge) = self.float.as_ref().and_then(|f| f.edge) {
             self.layer.present_tab(
                 self.hwnd,
@@ -935,7 +939,8 @@ impl Window {
                     cx: self.monitor.clip().right,
                     cy: self.height,
                 },
-                self.tab_rect(edge),
+                self.edge_tab(edge),
+                partial,
             )?;
         }
         Ok(())

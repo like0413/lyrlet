@@ -1261,3 +1261,27 @@ fn mute_only_changes_the_cover_and_resets_on_session_change() {
     panel.apply(Update::Session(Some(2)));
     assert!(!panel.muted);
 }
+
+#[test]
+fn ring_incremental_update_matches_full_redraw_after_seeks() {
+    for scale in [1.25, 2.5] {
+        let mut panel = Panel {
+            height: 48.,
+            capsule: true,
+            ..Default::default()
+        };
+        let mut ctx = Context::new(Theme::dark());
+        let mut surface = Surface::new(48., scale).unwrap();
+        surface.render(&mut ctx, &mut panel, false);
+        for progress in [0.001, 0.26, 0.261, 0.62, 0.58, 0.995, 1., 0.4, 0.] {
+            panel.progress = progress;
+            surface.progress(&panel);
+            let partial = surface.snapshot().pixels.clone();
+            surface.render(&mut ctx, &mut panel, false);
+            assert!(
+                partial == surface.snapshot().pixels,
+                "scale={scale}, progress={progress}"
+            );
+        }
+    }
+}

@@ -234,6 +234,22 @@ impl Default for Layout {
 }
 
 impl Layout {
+    pub fn needs_host_update(&self, next: &Self) -> bool {
+        self.position != next.position
+            || self.taskbar_offset != next.taskbar_offset
+            || self.width != next.width
+            || self.taskbar_first != next.taskbar_first
+            || self.floating != next.floating
+            || (next.floating.is_some()
+                && (self.desktop_zoom != next.desktop_zoom
+                    || self.desktop_capsule != next.desktop_capsule
+                    || self.edge_auto_hide != next.edge_auto_hide
+                    || self.tab_width != next.tab_width
+                    || self.click_through != next.click_through
+                    || self.hide_fullscreen != next.hide_fullscreen
+                    || self.pause_shrink != next.pause_shrink))
+    }
+
     // 用两倍坐标比较中心，保留奇数宽度产生的半像素差。托盘只影响居右偏移。
     fn anchor_at(&mut self, x: i32, span: i32, center_delta: i32) {
         self.position = match center_delta.cmp(&0) {

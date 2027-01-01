@@ -148,12 +148,7 @@ pub(super) fn pump(
     desktop: &mut Desktop,
 ) -> Result<()> {
     let mut panel = Panel::default();
-    panel.progress_top = desktop.layout.progress_top;
-    panel.progress_gradient = desktop.layout.progress_gradient;
-    panel.rotate_cover = desktop.layout.rotate_cover;
-    panel.background_transparency = desktop.layout.background_transparency;
-    panel.lyrics_style = desktop.layout.lyrics_style;
-    panel.background = desktop.layout.background;
+    panel.apply_layout(&desktop.layout);
     panel.system_light = desktop.layout.color_mode.light(system_light_theme());
     let mut ctx = panel_context(panel.light_theme());
     let mut window: Option<Window> = None;
@@ -453,19 +448,15 @@ pub(super) fn pump(
                     if previous.color_mode != desktop.layout.color_mode {
                         panel.system_light = desktop.layout.color_mode.light(system_light_theme());
                     }
-                    panel.progress_top = desktop.layout.progress_top;
-                    panel.progress_gradient = desktop.layout.progress_gradient;
-                    panel.rotate_cover = desktop.layout.rotate_cover;
-                    panel.background_transparency = desktop.layout.background_transparency;
-                    panel.lyrics_style = desktop.layout.lyrics_style;
-                    panel.set_background(desktop.layout.background);
+                    panel.apply_layout(&desktop.layout);
                     if previous_light != panel.light_theme() {
                         let position = ctx.input.pointer;
                         ctx = panel_context(panel.light_theme());
                         ctx.input.pointer = position;
                         region = None;
                     }
-                    refresh = true;
+                    // 外观和交互变化只需重绘。任务栏边界查询会唤醒 Explorer 的 UIA 提供程序。
+                    refresh |= previous.needs_host_update(&desktop.layout);
                     pointer.pressed_session = None;
                     dirty = true;
                 }
@@ -578,10 +569,18 @@ pub(super) fn pump(
         if (dirty || progress_changed || progress_tick) && desktop.enabled && window.is_some() {
             progress_changed |= panel.advance_progress(std::time::Instant::now());
         }
+        // 进度仍复用媒体时间线。仅在贴边收起时监听背景变化。
+        if let Some(w) = &mut window
+            && w.float.is_some()
+            && (dirty || progress_changed || w.collapsed() || w.behavior.tab_watch.is_some())
+        {
+            window_op!(w.sync_tab_progress(&panel, &msg));
+        }
         if progress_changed
             && (!dirty || region.is_some())
             && desktop.enabled
             && let Some(w) = &mut window
+            && !w.collapsed()
         {
             if w.surface.gradient_changed(&panel) {
                 dirty = true;

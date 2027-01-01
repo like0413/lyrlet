@@ -226,3 +226,19 @@ fn drop_uses_screen_midpoint_independently_of_tray_width() {
         }
     }
 }
+
+#[test]
+fn appearance_changes_do_not_refresh_taskbar_bounds() {
+    let original = Layout::default();
+    let mut next = original;
+    next.background_transparency = 54;
+    next.progress_gradient = true;
+    next.lyrics_style.size = 18;
+    assert!(!original.needs_host_update(&next));
+    next.taskbar_offset = 33;
+    assert!(original.needs_host_update(&next));
+    next.floating = Some((30, 20));
+    let mut floating = next;
+    floating.edge_auto_hide = !next.edge_auto_hide;
+    assert!(next.needs_host_update(&floating));
+}

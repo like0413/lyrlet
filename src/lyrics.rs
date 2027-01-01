@@ -1,4 +1,6 @@
 //! 播放器无关的歌词与时钟。所有时间均从曲目开头起算，单位为毫秒。
+pub(crate) mod lrc;
+
 use crate::media::Timeline;
 use std::time::{Duration, Instant};
 

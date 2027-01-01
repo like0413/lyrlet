@@ -165,8 +165,8 @@ impl Layout {
         layout
     }
 
-    pub fn save(self) -> windows_registry::Result<()> {
-        self.write(&CURRENT_USER.create(KEY)?)
+    pub fn save_changes(self, previous: Self) -> windows_registry::Result<()> {
+        self.write(&CURRENT_USER.create(KEY)?, Some(previous))
     }
 
     fn write_position(self, key: &Key) -> windows_registry::Result<()> {
@@ -175,67 +175,96 @@ impl Layout {
         key.set_u32("anchorOffsetPx", self.taskbar_offset as u32)
     }
 
-    fn write(self, key: &Key) -> windows_registry::Result<()> {
-        self.write_position(key)?;
-        key.set_string(
-            "floating",
-            self.floating
-                .map(|(x, y)| format!("{x},{y}"))
-                .unwrap_or_default(),
-        )?;
-        key.set_string(
-            "colorMode",
-            match self.color_mode {
-                ColorMode::System => "system",
-                ColorMode::Dark => "dark",
-                ColorMode::Light => "light",
-            },
-        )?;
-        key.set_u32("desktopCapsule", u32::from(self.desktop_capsule))?;
-        for (gesture, name, _) in Gesture::ALL {
-            key.set_u32(name, self.mouse[gesture as usize] as u32)?;
+    // 只有读写兼容性测试需要全量写入。滑块、步进按钮和拖动共用增量保存。
+    fn write(self, key: &Key, previous: Option<Self>) -> windows_registry::Result<()> {
+        let all = previous.is_none();
+        let old = previous.unwrap_or_default();
+        if all || self.position != old.position || self.taskbar_offset != old.taskbar_offset {
+            self.write_position(key)?;
         }
-        key.set_u32("rotateCover", u32::from(self.rotate_cover))?;
-        key.set_u32("edgeTabWidth", self.tab_width)?;
-        key.set_u32("edgeAutoHide", u32::from(self.edge_auto_hide))?;
-        key.set_u32("pauseShrink", u32::from(self.pause_shrink))?;
-        key.set_u32("clickThrough", u32::from(self.click_through))?;
-        key.set_u32("hideFullscreen", u32::from(self.hide_fullscreen))?;
-        key.set_u32("lyricsCentered", self.lyrics_style.alignment as u32)?;
-        key.set_u32("lyricsFontSize", self.lyrics_style.size)?;
-        key.set_u32("lyricsSingleLine", u32::from(self.lyrics_style.single))?;
-        key.set_u32("lyricsHidden", u32::from(self.lyrics_hidden))?;
-        key.set_u32("blurTransparency", self.background_transparency)?;
-        key.set_u32("desktopZoom", self.desktop_zoom)?;
-        key.set_u32("panelWidth", self.width.0)?;
-        key.set_string(
-            "progressStyle",
-            if self.progress_gradient {
-                "vertical-gradient"
-            } else {
-                "line"
-            },
-        )?;
-        key.set_string(
-            "progressPosition",
-            if self.progress_top { "top" } else { "bottom" },
-        )?;
-        key.set_string(
-            "backgroundStyle",
-            BACKGROUNDS
+        if all || self.floating != old.floating {
+            let coords = self
+                .floating
+                .map(|(x, y)| format!("{x},{y}"))
+                .unwrap_or_default();
+            key.set_string("floating", coords)?;
+        }
+        if all || self.color_mode != old.color_mode {
+            key.set_string(
+                "colorMode",
+                match self.color_mode {
+                    ColorMode::System => "system",
+                    ColorMode::Dark => "dark",
+                    ColorMode::Light => "light",
+                },
+            )?;
+        }
+        for (gesture, name, _) in Gesture::ALL {
+            let i = gesture as usize;
+            if all || self.mouse[i] != old.mouse[i] {
+                key.set_u32(name, self.mouse[i] as u32)?;
+            }
+        }
+        let number = |name: &str, field: fn(&Self) -> u32| {
+            let value = field(&self);
+            if all || value != field(&old) {
+                key.set_u32(name, value)?;
+            }
+            windows_registry::Result::Ok(())
+        };
+        number("desktopCapsule", |s| s.desktop_capsule.into())?;
+        number("rotateCover", |s| s.rotate_cover.into())?;
+        number("edgeTabWidth", |s| s.tab_width)?;
+        number("edgeAutoHide", |s| s.edge_auto_hide.into())?;
+        number("pauseShrink", |s| s.pause_shrink.into())?;
+        number("clickThrough", |s| s.click_through.into())?;
+        number("hideFullscreen", |s| s.hide_fullscreen.into())?;
+        number("lyricsCentered", |s| s.lyrics_style.alignment as u32)?;
+        number("lyricsFontSize", |s| s.lyrics_style.size)?;
+        number("lyricsSingleLine", |s| s.lyrics_style.single.into())?;
+        number("lyricsHidden", |s| s.lyrics_hidden.into())?;
+        number("desktopZoom", |s| s.desktop_zoom)?;
+        number("panelWidth", |s| s.width.0)?;
+        if all || self.progress_gradient != old.progress_gradient {
+            key.set_string(
+                "progressStyle",
+                if self.progress_gradient {
+                    "vertical-gradient"
+                } else {
+                    "line"
+                },
+            )?;
+        }
+        if all || self.progress_top != old.progress_top {
+            key.set_string(
+                "progressPosition",
+                if self.progress_top { "top" } else { "bottom" },
+            )?;
+        }
+        // 旧 transparent 模式隐含 100%，更改透明度时同时迁移样式。
+        if all
+            || self.background != old.background
+            || self.background_transparency != old.background_transparency
+        {
+            let id = BACKGROUNDS
                 .iter()
                 .find(|b| b.0 == self.background)
                 .unwrap()
-                .1,
-        )?;
-        key.set_string(
-            "occlusion",
-            if self.taskbar_first {
-                "taskbar"
-            } else {
-                "component"
-            },
-        )
+                .1;
+            key.set_string("backgroundStyle", id)?;
+            key.set_u32("blurTransparency", self.background_transparency)?;
+        }
+        if all || self.taskbar_first != old.taskbar_first {
+            key.set_string(
+                "occlusion",
+                if self.taskbar_first {
+                    "taskbar"
+                } else {
+                    "component"
+                },
+            )?;
+        }
+        Ok(())
     }
 
     pub fn select(&mut self, id: &str) {

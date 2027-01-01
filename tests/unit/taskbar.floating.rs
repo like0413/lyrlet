@@ -224,6 +224,17 @@ fn floating_smoke() -> Result<()> {
     w.render(&mut ctx, &mut panel, None, true)?;
     assert!(w.float.as_ref().unwrap().hidden);
     assert!(w.slide_offset().is_none());
+    panel.apply(Update::Progress(media::Timeline::test(0.5)));
+    w.sync_tab_progress(&panel, &msg)?;
+    assert!(w.behavior.tab_watch.is_some());
+    w.layer
+        .verify_edge_progress(w.height, w.behavior.tab_colors, true);
+    w.sync_progress_timer(&panel)?;
+    assert!(!w.progress_timer && w.collapsed());
+    panel.apply(Update::Track("无进度".into(), "歌手".into()));
+    w.sync_tab_progress(&panel, &msg)?;
+    w.layer
+        .verify_edge_progress(w.height, w.behavior.tab_colors, false);
     msg.message = WM_MOUSEMOVE;
     // 旧窗口内容区域的滞留消息不应展开细条。
     msg.pt.x = bar.left + 60;
@@ -245,6 +256,8 @@ fn floating_smoke() -> Result<()> {
     );
     assert!(w.pointer(&msg, &mut ctx, &mut panel)?);
     assert!(!w.collapsed());
+    w.sync_tab_progress(&panel, &msg)?;
+    assert!(w.behavior.tab_watch.is_none());
     w.render(&mut ctx, &mut panel, None, true)?;
     assert!(!w.float.as_ref().unwrap().hidden);
     let animate = |w: &mut Window| -> Result<()> {

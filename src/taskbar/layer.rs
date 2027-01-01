@@ -5,7 +5,38 @@ use windows::{
     core::{Error, Result},
 };
 
-const TAB_COLOR: u32 = 0xe0467196;
+use super::tab::Colors;
+
+// 动画和静止时共用像素边界，滑动结束时细条不会闪回单色。
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Tab {
+    pub(super) rect: RECT,
+    fill: RECT,
+    colors: Colors,
+}
+
+impl Tab {
+    pub(super) fn new(rect: RECT, fraction: f64, colors: Colors) -> Self {
+        let mut fill = rect;
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        let pixels = (fraction.clamp(0., 1.) * f64::from(width.max(height))).round() as i32;
+        if width >= height {
+            fill.right = rect.left + pixels;
+        } else {
+            fill.top = rect.bottom - pixels;
+        }
+        Self { rect, fill, colors }
+    }
+
+    fn pixel(&self, x: i32, y: i32) -> u32 {
+        if x < self.fill.right && y >= self.fill.top {
+            self.colors.played
+        } else {
+            self.colors.track
+        }
+    }
+}
 
 pub(super) enum Transition {
     Edge(EdgeTransition),
@@ -14,7 +45,7 @@ pub(super) enum Transition {
 
 pub(super) struct EdgeTransition {
     pub offset: POINT,
-    pub tab: RECT,
+    pub tab: Tab,
     pub visible: f32,
 }
 
@@ -76,6 +107,28 @@ impl Layer {
                 stride: width as usize,
                 height: height as usize,
             })
+        }
+    }
+
+    // 一次读取细条内侧相邻的单行或单列。只返回七个均匀分布的采样点。
+    pub(super) fn sample_strip(&mut self, hwnd: HWND, x: i32, y: i32) -> Option<[u32; 7]> {
+        let (w, h) = (self.stride as i32, self.height as i32);
+        let mut pt = POINT { x, y };
+        // SAFETY: 窗口线程独占采样 DIB，刷新 GDI 队列后读取，桌面 DC 在本次调用内释放。
+        unsafe {
+            ClientToScreen(hwnd, &mut pt).ok().ok()?;
+            let screen = GetDC(None);
+            if screen.is_invalid() {
+                return None;
+            }
+            let copied = BitBlt(self.dc, 0, 0, w, h, Some(screen), pt.x, pt.y, SRCCOPY);
+            ReleaseDC(None, screen);
+            copied.ok()?;
+            GdiFlush().ok().ok()?;
+            let len = self.stride * self.height;
+            Some(std::array::from_fn(|i| {
+                *self.bits.add((2 * i + 1) * len / 14)
+            }))
         }
     }
 
@@ -186,16 +239,27 @@ impl Layer {
         self.submit(hwnd, size, dirty.map(|_| area))
     }
 
-    pub(super) fn present_tab(&mut self, hwnd: HWND, size: SIZE, tab: RECT) -> Result<()> {
+    pub(super) fn present_tab(
+        &mut self,
+        hwnd: HWND,
+        size: SIZE,
+        tab: Tab,
+        partial: bool,
+    ) -> Result<()> {
         assert!(size.cx as usize <= self.stride && size.cy as usize <= self.height);
         // 分层窗口中 alpha 为零的区域不接收鼠标。
         let dest = unsafe { std::slice::from_raw_parts_mut(self.bits, self.stride * self.height) };
-        dest.fill(0);
-        for y in tab.top..tab.bottom {
-            let row = &mut dest[y as usize * self.stride..][..size.cx as usize];
-            row[tab.left as usize..tab.right as usize].fill(TAB_COLOR);
+        if !partial {
+            dest.fill(0);
         }
-        self.submit(hwnd, size, None)
+        let rect = tab.rect;
+        for y in rect.top..rect.bottom {
+            let row = &mut dest[y as usize * self.stride..][..size.cx as usize];
+            for x in rect.left..rect.right {
+                row[x as usize] = tab.pixel(x, y);
+            }
+        }
+        self.submit(hwnd, size, partial.then_some(rect))
     }
 
     fn submit(&self, hwnd: HWND, size: SIZE, dirty: Option<RECT>) -> Result<()> {
@@ -232,7 +296,7 @@ fn blend_tab(pixels: &mut [u32], stride: usize, size: SIZE, slide: &EdgeTransiti
     if amount == 255 {
         return;
     }
-    let tab = slide.tab;
+    let tab = slide.tab.rect;
     let left = slide.offset.x.max(0).min(tab.left);
     let right = (size.cx + slide.offset.x.min(0)).max(tab.right);
     let top = slide.offset.y.max(0).min(tab.top);
@@ -243,7 +307,7 @@ fn blend_tab(pixels: &mut [u32], stride: usize, size: SIZE, slide: &EdgeTransiti
             let dst = &mut row[x as usize];
             let target = if (tab.top..tab.bottom).contains(&y) && (tab.left..tab.right).contains(&x)
             {
-                TAB_COLOR
+                slide.tab.pixel(x, y)
             } else {
                 0
             };

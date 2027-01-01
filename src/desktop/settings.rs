@@ -87,6 +87,19 @@ pub(crate) fn sync_taskbar_offset(offset: i32) {
     });
 }
 
+// 连续调整设置时复用自启状态、更新信息和主题。
+pub(super) fn sync_layout(layout: Layout) {
+    WINDOW.with_borrow_mut(|slot| {
+        if let Some(win) = slot {
+            if win.app.model.layout.color_mode != layout.color_mode {
+                win.ctx.set_theme(view::theme(layout.color_mode));
+            }
+            win.app.model.layout = layout;
+            win.refresh();
+        }
+    });
+}
+
 pub(super) fn sync(desktop: &Desktop) {
     WINDOW.with_borrow_mut(|slot| {
         if let Some(win) = slot {

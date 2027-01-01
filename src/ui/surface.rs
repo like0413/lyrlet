@@ -192,10 +192,12 @@ impl Surface {
             self.output.height = base.height;
             // GDI 按窗口宽度读取连续像素，跳过画布右侧未使用的部分。
             self.output.pixels.clear();
-            if self.output.pixels.capacity() == 0 {
-                self.output
-                    .pixels
-                    .reserve_exact(width * base.height as usize);
+            let needed = width * base.height as usize;
+            let capacity = self.output.pixels.capacity();
+            if capacity < needed {
+                // 首帧按实际尺寸分配，拉宽时分段增长，不超过离屏画布。
+                let grown = (capacity + capacity / 2).min(base.pixels.len());
+                self.output.pixels.reserve_exact(needed.max(grown));
             }
             for row in base.pixels.chunks_exact(base.width as usize) {
                 self.output.pixels.extend_from_slice(&row[..width]);
@@ -220,7 +222,6 @@ impl Surface {
         if panel.muted && !self.volume {
             self.draw_mute_badge(panel);
         }
-        let m = &panel.marquee;
         let ink = panel.ink_rgb();
         if visible && let Some(view) = &mut panel.lyrics {
             let incremental = partial && self.transition.is_none();
@@ -241,17 +242,9 @@ impl Surface {
             }
         } else if !panel.cover_only
             && panel.volume.is_none()
-            && let Some(mask) = &m.mask
+            && let Some(mask) = &panel.marquee.mask
         {
-            mask.compose(
-                m.pixels as usize,
-                m.period as usize,
-                panel.text_left(),
-                panel.text_width(),
-                self.base.snapshot(),
-                &mut self.output,
-                ink,
-            );
+            mask.compose(panel, self.base.snapshot(), &mut self.output);
         }
         if let Some((start, old)) = &self.transition {
             let t = now.duration_since(*start).as_secs_f32() / FADE.as_secs_f32();
@@ -369,6 +362,8 @@ impl Surface {
                     }
                 }
             }
+            // 几何只在创建或圆心改变时生成。按角度排列后，逐帧只访问扫过的弧段。
+            self.ring.sort_unstable_by(|a, b| a.turn.total_cmp(&b.turn));
         }
         let end = panel.progress.clamp(0., 1.) as f32;
         if self.ring_end == Some(end) {
@@ -386,15 +381,20 @@ impl Surface {
         } else {
             0xffffffff
         };
-        for p in &self.ring {
-            // 仅更新扫过的弧段和端点，两端跨越十二点时按圆周距离计算覆盖率。
-            if let Some(prev) = old
-                && prev.min(end) > margin
-                && prev.max(end) < 1. - margin
-                && (p.turn < prev.min(end) - margin || p.turn > prev.max(end) + margin)
-            {
-                continue;
+        // 端点靠近十二点时圆头会跨过起点，整圈重算可避免跳播后残留。
+        let arc = match old {
+            Some(prev) if prev.min(end) > margin && prev.max(end) < 1. - margin => {
+                let first = self
+                    .ring
+                    .partition_point(|p| p.turn < prev.min(end) - margin);
+                let last = self
+                    .ring
+                    .partition_point(|p| p.turn <= prev.max(end) + margin);
+                &self.ring[first..last]
             }
+            _ => self.ring.as_slice(),
+        };
+        for p in arc {
             let bg = base.pixels[(p.y * base.width + p.x) as usize];
             let ring = (edge - p.distance).clamp(0., 1.);
             let along = (p.turn - end).max(0.).min(1. - p.turn) * circumference;

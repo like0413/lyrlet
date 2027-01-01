@@ -4,7 +4,7 @@
 //! `WebkitCachePath.ini` 中。首次请求歌词时按当前配置扫描一次目录并建立内存索引，
 //! 之后切歌只查询索引并读取命中的文件，不重复解析目录。
 
-use crate::lyrics::{Line, Sheet, Word, duration_matches};
+use crate::lyrics::{Line, Sheet, Word, duration_matches, lrc};
 use std::{
     fs,
     io::Read,
@@ -639,7 +639,10 @@ fn parse_plaintext(plaintext: &str, duration_ms: u64) -> Result<Sheet, QrcError>
     let lines = parse_qrc_lines(sanitized);
     if lines.is_empty() {
         // 少数 `.qrc` 缓存解密后是普通 LRC，没有逐字时间；仍按行显示。
-        return parse_lrc(sanitized, duration_ms);
+        return lrc::parse(sanitized, duration_ms).map_err(|err| match err {
+            lrc::Error::NoLyrics => QrcError::NoLyrics,
+            lrc::Error::TooLarge => QrcError::TooLarge,
+        });
     }
 
     let credit_line_count = lines
@@ -779,122 +782,6 @@ fn parse_qrc_lines(plaintext: &str) -> Vec<RawLine> {
     lines
 }
 
-fn parse_lrc(plaintext: &str, duration_ms: u64) -> Result<Sheet, QrcError> {
-    const MAX_ENTRIES: usize = 32768;
-    const MAX_TEXT: usize = 4 * 1024 * 1024;
-    let mut entries: Vec<(u64, &str)> = Vec::new();
-    let mut offset = 0_i64;
-    for line in plaintext.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("[offset:")
-            && let Some(end) = rest.find(']')
-            && let Ok(value) = rest[..end].trim().parse::<i64>()
-        {
-            offset = value;
-        }
-    }
-    for raw in plaintext.lines() {
-        let mut rest = raw.trim();
-        let mut starts = Vec::new();
-        while let Some(after) = rest.strip_prefix('[') {
-            let Some(end) = after.find(']') else {
-                break;
-            };
-            let Some(start) = lrc_timestamp(&after[..end]) else {
-                break;
-            };
-            if starts.len() >= MAX_ENTRIES {
-                return Err(QrcError::TooLarge);
-            }
-            starts.push(start);
-            rest = &after[end + 1..];
-        }
-        if starts.is_empty() {
-            continue;
-        }
-        let text = rest.trim();
-        if text.is_empty() || text.len() > 1024 {
-            continue;
-        }
-        for start in starts {
-            let Some(start) = start
-                .checked_sub(offset)
-                .and_then(|v| u64::try_from(v).ok())
-            else {
-                continue;
-            };
-            if start >= duration_ms {
-                continue;
-            }
-            if entries.len() >= MAX_ENTRIES {
-                return Err(QrcError::TooLarge);
-            }
-            entries.push((start, text));
-        }
-    }
-    if entries.is_empty() {
-        return Err(QrcError::NoLyrics);
-    }
-    entries.sort_by_key(|(start, _)| *start);
-    // 同一时间可以有译文。只去掉完全重复的文本，并给整组共用下一时间点。
-    let mut lines = Vec::new();
-    let mut total = 0;
-    let mut seen = std::collections::HashSet::new();
-    let mut groups = entries.chunk_by(|a, b| a.0 == b.0).peekable();
-    while let Some(group) = groups.next() {
-        let end = groups.peek().map_or(duration_ms, |next| next[0].0);
-        seen.clear();
-        for &(start, text) in group {
-            if !seen.insert(text) {
-                continue;
-            }
-            total += text.len();
-            if total > MAX_TEXT {
-                return Err(QrcError::TooLarge);
-            }
-            lines.push(Line {
-                start,
-                end,
-                text: text.to_owned(),
-                translation: None,
-                words: Vec::new(),
-            });
-        }
-    }
-    if lines.is_empty() {
-        return Err(QrcError::NoLyrics);
-    }
-    Ok(Sheet { duration_ms, lines })
-}
-
-fn lrc_timestamp(tag: &str) -> Option<i64> {
-    let mut parts = tag.split([':', '.']);
-    let minutes = parts.next()?.trim().parse::<u64>().ok()?;
-    let seconds = parts.next()?.trim().parse::<u64>().ok()?;
-    let fraction = parts.next();
-    if parts.next().is_some() {
-        return None;
-    }
-    let millis = if let Some(fraction) = fraction {
-        let fraction = fraction.trim();
-        if fraction.is_empty()
-            || fraction.len() > 3
-            || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        {
-            return None;
-        }
-        fraction.parse::<u64>().ok()? * 10_u64.pow(3 - fraction.len() as u32)
-    } else {
-        0
-    };
-    let total = minutes
-        .checked_mul(60)?
-        .checked_add(seconds)?
-        .checked_mul(1000)?
-        .checked_add(millis)?;
-    i64::try_from(total).ok()
-}
-
 fn looks_like_credit(line: &RawLine) -> bool {
     if line.start >= CREDIT_PREFIX_WINDOW_MS || line.syllables.is_empty() {
         return false;
@@ -943,10 +830,6 @@ fn words(syllables: &[RawSyllable], start: u64, end: u64) -> Option<Vec<Word>> {
     let last_word = words.last_mut()?;
     last_word.end_byte = position;
     Some(words)
-}
-
-pub(super) fn lrc(text: &str, duration: u64) -> Option<Sheet> {
-    parse_lrc(text, duration).ok()
 }
 
 #[cfg(test)]

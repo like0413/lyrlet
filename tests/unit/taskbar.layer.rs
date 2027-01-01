@@ -117,22 +117,126 @@ fn edge_transition_blends_the_tab_without_touching_padding() {
         let mut pixels = [0xff000000; 10];
         let slide = EdgeTransition {
             offset: POINT::default(),
-            tab,
+            tab: Tab::new(tab, 0., Colors::default()),
             visible,
         };
         blend_tab(&mut pixels, 5, size, &slide);
         assert_eq!(pixels[4], 0xff000000);
         assert_eq!(pixels[9], 0xff000000);
         if visible == 0. {
-            assert_eq!(pixels[1], TAB_COLOR);
+            assert_eq!(pixels[1], Colors::default().track);
             assert_eq!(pixels[0], 0);
             assert_eq!(pixels[6], 0);
         } else if visible == 1. {
             assert_eq!(pixels, [0xff000000; 10]);
         } else {
             assert_eq!(pixels[0] >> 24, 128);
-            assert!(pixels[1] >> 24 > 224 && pixels[1] >> 24 < 255);
-            assert!((pixels[1] & 255) > 0 && (pixels[1] & 255) < (TAB_COLOR & 255));
+            assert_eq!(pixels[1] >> 24, 255);
+            assert!((pixels[1] & 255) > 0 && (pixels[1] & 255) < (Colors::default().track & 255));
         }
     }
+}
+
+#[test]
+fn edge_progress_matches_slide_for_both_orientations() {
+    let size = SIZE { cx: 12, cy: 12 };
+    for (width, height) in [(8, 2), (2, 8)] {
+        let rect = RECT {
+            left: 2,
+            top: 2,
+            right: 2 + width,
+            bottom: 2 + height,
+        };
+        let make = |p| Tab::new(rect, p, Colors::default());
+        assert!(make(0.25) == make(0.26));
+        for count in [0, 2, 8] {
+            let tab = make(count as f64 / 8.);
+            let mut pixels = [0xff000000; 144];
+            let slide = EdgeTransition {
+                offset: POINT::default(),
+                tab,
+                visible: 0.,
+            };
+            blend_tab(&mut pixels, 12, size, &slide);
+            for y in 0..height {
+                for x in 0..width {
+                    let played = if width > height {
+                        x < count
+                    } else {
+                        y >= height - count
+                    };
+                    let expected = if played {
+                        0xff56e4cb
+                    } else {
+                        Colors::default().track
+                    };
+                    assert_eq!(pixels[((y + 2) * 12 + x + 2) as usize], expected);
+                }
+            }
+        }
+    }
+}
+
+impl Layer {
+    pub(crate) fn verify_edge_progress(&self, height: i32, colors: Colors, playing: bool) {
+        // SAFETY: 测试在提交细条的窗口线程读取有效位图，左侧细条从底部填充。
+        let pixels = unsafe { std::slice::from_raw_parts(self.bits, self.stride * self.height) };
+        assert_eq!(pixels[0], colors.track);
+        assert_eq!(
+            pixels[(height as usize - 1) * self.stride],
+            if playing { colors.played } else { colors.track }
+        );
+        assert_eq!(pixels[self.stride / 2], 0);
+    }
+}
+
+#[test]
+#[ignore = "短暂显示黑白测试色块，检查桌面取色"]
+fn tab_sampling_smoke() -> super::super::Result<()> {
+    super::super::initialize()?;
+    let rect = RECT {
+        left: 0,
+        top: 0,
+        right: 32,
+        bottom: 32,
+    };
+    let patch = Guide {
+        hwnd: overlay_window(32, 32)?,
+        rect,
+    };
+    let layer = Layer::new(32, 32)?;
+    let mut watch = super::super::tab::Watch::new(patch.hwnd);
+    let mut colors = Colors::default();
+    let strip = RECT {
+        left: 4,
+        top: 5,
+        right: 28,
+        bottom: 6,
+    };
+    for (i, color) in [0xff000000, 0xffffffff].into_iter().enumerate() {
+        unsafe {
+            std::slice::from_raw_parts_mut(layer.bits, 32 * 32).fill(color);
+            layer.submit(patch.hwnd, SIZE { cx: 32, cy: 32 }, None)?;
+            SetWindowPos(
+                patch.hwnd,
+                Some(HWND_TOPMOST),
+                200,
+                100,
+                32,
+                32,
+                SWP_SHOWWINDOW | SWP_NOACTIVATE,
+            )?;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let msg = MSG {
+            hwnd: patch.hwnd,
+            message: WM_TIMER,
+            wParam: WPARAM(super::super::tab::TIMER),
+            ..Default::default()
+        };
+        watch.update(&msg, strip, Some(0x56e4cb), &mut colors);
+        assert_eq!(colors.track, [0xffdadada, 0xff252525][i]);
+        assert_ne!(colors.track, colors.played);
+    }
+    Ok(())
 }

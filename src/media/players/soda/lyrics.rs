@@ -1,5 +1,5 @@
-use super::super::{LyricsProvider, qq};
-use crate::lyrics::{Line, Sheet, Word, duration_matches};
+use super::super::LyricsProvider;
+use crate::lyrics::{Line, Sheet, Word, duration_matches, lrc};
 use std::{
     cell::RefCell,
     fs,
@@ -368,14 +368,17 @@ impl Song<'_> {
     fn sheet(&self) -> Option<Sheet> {
         let lines: Vec<_> = self.content.lines().filter_map(karaoke).collect();
         let mut sheet = if lines.is_empty() {
-            qq::lrc(self.content, self.duration)?
+            lrc::parse(self.content, self.duration).ok()?
         } else {
             Sheet {
                 duration_ms: self.duration,
                 lines,
             }
         };
-        if let Some(t) = self.translation.and_then(|v| qq::lrc(v, self.duration)) {
+        if let Some(t) = self
+            .translation
+            .and_then(|v| lrc::parse(v, self.duration).ok())
+        {
             for line in &mut sheet.lines {
                 let pos = t
                     .lines

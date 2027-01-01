@@ -21,14 +21,15 @@ cargo run --locked
 | --- | --- |
 | 启动、单实例和托盘菜单 | [main.rs](src/main.rs)、[desktop.rs](src/desktop.rs) |
 | 任务栏挂载、窗口消息与悬浮交互 | [taskbar.rs](src/taskbar.rs)、[消息循环](src/taskbar/events.rs)、[悬浮窗口](src/taskbar/floating.rs) |
+| 贴边细条、取色与窗口像素提交 | [细条几何和配色](src/taskbar/tab.rs)、[分层窗口](src/taskbar/layer.rs) |
 | 位置、宽度、遮挡和设置持久化 | [layout.rs](src/layout.rs)、[任务栏按钮边界](src/layout/buttons.rs)、[布局设置](src/layout/settings.rs) |
 | 媒体事件与线程通信 | [media.rs](src/media.rs)、[消息合并](src/media/mailbox.rs) |
 | 播放器识别和专有功能 | [播放器配置](src/media/players.rs)、[QQ 音乐歌词](src/media/players/qq.rs)、[汽水音乐托盘](src/media/players/soda.rs) |
 | 会话选择、播放控制和应用音量 | [会话](src/media/session.rs)、[主窗口](src/media/window.rs)、[音量](src/media/volume.rs) |
 | 曲目切换、时间轴和封面加载 | [曲目](src/media/track.rs)、[进度](src/media/progress.rs)、[后台封面任务](src/media/artwork.rs) |
 | 封面处理与主题色 | [cover.rs](src/cover.rs)、[theme.rs](src/cover/theme.rs) |
-| 按钮、文字、指针交互与动画 | [ui.rs](src/ui.rs)、[离屏合成](src/ui/surface.rs)、[歌词绘制](src/ui/lyrics.rs) |
-| 歌词校验和播放时钟 | [lyrics.rs](src/lyrics.rs) |
+| 按钮、文字、指针交互与动画 | [ui.rs](src/ui.rs)、[离屏合成](src/ui/surface.rs)、[歌词绘制](src/ui/lyrics.rs)、[标题滚动](src/ui/marquee.rs) |
+| 歌词校验和播放时钟 | [lyrics.rs](src/lyrics.rs)、[通用 LRC 解析](src/lyrics/lrc.rs) |
 | 更新状态、下载和校验 | [update.rs](src/update.rs)、[HTTP](src/update/http.rs) |
 
 媒体线程用 `Update` 向窗口线程发送状态，窗口线程通过 `Panel::apply` 更新面板。按钮操作沿 `Event` 返回媒体线程。修改渲染时，请避免在每帧读取文件、查询播放器或重建字体。涉及 Win32 的 `unsafe` 代码，请写清句柄归属和有效期。
@@ -62,6 +63,8 @@ git config core.hooksPath .githooks
 - 部分 `#[ignore]` 测试会访问本机桌面、媒体会话或网络。先读测试说明，再按名称单独运行。
 
 提交时说明复现步骤和验证结果。界面变更尽量附前后截图。提交标题可使用 `feat:`、`fix:`、`perf:` 或 `docs:`，方便整理更新说明。
+
+可按[性能检查记录](docs/performance.md)中的命令复测桌面动画、离屏绘制和安装包体积。
 
 ## 构建与版本记录
 

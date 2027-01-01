@@ -297,18 +297,3 @@ fn local_qq_cache_samples() {
         );
     }
 }
-
-#[test]
-fn lrc_bounds_and_simultaneous_lines() {
-    assert!(parse_lrc("[offset:-9223372036854775808]\n[00:01]x", 30000).is_err());
-    let s = parse_lrc(
-        &("[00:01]".repeat(4000) + "x\n[00:01]译文\n[00:03]y"),
-        30000,
-    )
-    .unwrap();
-    assert_eq!(s.lines.len(), 3);
-    assert_eq!(s.lines[1].text, "译文");
-    assert_eq!(s.lines[0].end, 3000);
-    assert_eq!(s.lines[1].end, 3000);
-    assert!(parse_lrc(&("[00:01]".repeat(32769) + "x"), 30000).is_err());
-}

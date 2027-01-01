@@ -128,11 +128,11 @@ impl Desktop {
             settings::sync_taskbar_offset(layout.taskbar_offset);
             return;
         }
-        self.layout = layout;
-        if let Err(error) = layout.save() {
+        let previous = std::mem::replace(&mut self.layout, layout);
+        if let Err(error) = layout.save_changes(previous) {
             eprintln!("无法保存面板布局: {error}");
         }
-        settings::sync(self);
+        settings::sync_layout(layout);
     }
 
     pub fn on_timer(&mut self, id: usize) -> bool {
@@ -244,14 +244,14 @@ impl Desktop {
             self.enabled = true;
         }
         if previous != self.layout
-            && let Err(error) = self.layout.save()
+            && let Err(error) = self.layout.save_changes(previous)
         {
             eprintln!("无法保存面板布局: {error}");
         }
         if was_enabled == self.enabled && previous == self.layout {
             return Change::None;
         }
-        settings::sync(self);
+        settings::sync_layout(self.layout);
         Change::Panel
     }
 }
