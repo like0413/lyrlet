@@ -45,7 +45,7 @@ impl Mixer {
     ) -> Option<Update> {
         let steps = match input {
             VolumeInput::Wheel(delta) => self.steps(delta),
-            VolumeInput::Set(_) => {
+            VolumeInput::Set(_) | VolumeInput::ToggleMute => {
                 self.pending = 0;
                 0
             }
@@ -69,6 +69,12 @@ impl Mixer {
         // SAFETY: 仅在媒体线程使用已核对进程的会话，保留用户的静音设置。
         unsafe {
             let (level, changed) = match input {
+                VolumeInput::ToggleMute => {
+                    let muted = volume.GetMute().ok()?.as_bool();
+                    volume.SetMute(!muted, std::ptr::null()).ok()?;
+                    self.cached = Some((Instant::now(), session));
+                    return Some(Update::Muted(!muted));
+                }
                 // 滑块只在百分比变化时发消息，无需再读一次音量。
                 VolumeInput::Set(percent) => (f32::from(percent.min(100)) / 100., true),
                 VolumeInput::Wheel(_) => {
@@ -93,6 +99,11 @@ impl Mixer {
         }
     }
 }
+pub(super) fn muted(player: &Player) -> Option<bool> {
+    let volume: ISimpleAudioVolume = find_session(player).ok()??.cast().ok()?;
+    unsafe { volume.GetMute().ok().map(|value| value.as_bool()) }
+}
+
 fn adjusted(level: f32, steps: i32) -> f32 {
     ((level * 100.).round() + steps as f32 * 2.).clamp(0., 100.) / 100.
 }

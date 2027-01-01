@@ -240,6 +240,7 @@ struct Volume {
 
 pub struct Panel {
     volume: Option<Volume>,
+    muted: bool,
     pub width: PanelWidth,
     pub moving: bool,
     pub resizing: bool,
@@ -276,6 +277,7 @@ impl Default for Panel {
     fn default() -> Self {
         Self {
             volume: None,
+            muted: false,
             width: PanelWidth::default(),
             moving: false,
             resizing: false,
@@ -497,7 +499,12 @@ impl Panel {
                 self.theme = None;
                 self.replace_art(None);
             }
+            Update::Muted(muted) => {
+                self.muted = muted;
+                self.dismiss_volume();
+            }
             Update::Volume { percent, muted } => {
+                self.muted = muted;
                 self.volume = Some(Volume {
                     dragging: false,
                     percent,

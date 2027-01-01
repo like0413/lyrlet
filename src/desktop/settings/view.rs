@@ -1,5 +1,7 @@
 use super::{Event, Model, PENDING};
-use crate::layout::{BackgroundStyle, ColorMode, LyricsAlignment, LyricsStyle, Position};
+use crate::layout::{
+    BackgroundStyle, ColorMode, Gesture, LyricsAlignment, LyricsStyle, MouseAction, Position,
+};
 use cpui::{App, Bitmap, Color, Key, Theme, Ui};
 use cpui_desktop::TrayEvent;
 
@@ -8,6 +10,7 @@ pub(super) enum Page {
     General,
     Panel,
     Lyrics,
+    Mouse,
     About,
 }
 
@@ -142,6 +145,7 @@ impl App for Settings {
                             (Page::General, "常规"),
                             (Page::Panel, "面板"),
                             (Page::Lyrics, "歌词"),
+                            (Page::Mouse, "交互"),
                             (Page::About, "关于"),
                         ],
                     );
@@ -316,6 +320,28 @@ impl Settings {
                         emit(Event::LyricsSize(size));
                     }
                 });
+            }
+            Page::Mouse => {
+                section(ui, "封面");
+                setting(ui, "拖动封面", |ui| {
+                    ui.text("移动面板").muted();
+                });
+                for (gesture, _, title) in Gesture::ALL {
+                    if gesture == Gesture::Middle {
+                        section(ui, "整个面板");
+                    }
+                    let mut action = l.mouse[gesture as usize];
+                    setting(ui, title, |ui| {
+                        if ui
+                            .select(&mut action, &MouseAction::OPTIONS)
+                            .w(172)
+                            .aria_label(title)
+                            .changed()
+                        {
+                            emit(Event::Mouse(gesture, action));
+                        }
+                    });
+                }
             }
             Page::About => {
                 ui.column()

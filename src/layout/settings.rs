@@ -1,7 +1,7 @@
 //! 布局设置的读写和设置项映射。注册表键名与旧版设置保持兼容。
 use super::{
-    BackgroundStyle, ColorMode, FULL_RANGE, Layout, LyricsAlignment, LyricsStyle, MAX_ZOOM,
-    PanelWidth, Position, Position::*,
+    BackgroundStyle, ColorMode, FULL_RANGE, Gesture, Layout, LyricsAlignment, LyricsStyle,
+    MAX_ZOOM, MouseAction, PanelWidth, Position, Position::*,
 };
 use windows_registry::{CURRENT_USER, Key};
 
@@ -70,6 +70,14 @@ impl Layout {
             _ => default,
         };
         layout.desktop_capsule = flag("desktopCapsule", layout.desktop_capsule);
+        for (gesture, key_name, _) in Gesture::ALL {
+            if let Ok(id) = key.get_u32(key_name)
+                && let Some(&(action, _)) =
+                    MouseAction::OPTIONS.iter().find(|(a, _)| *a as u32 == id)
+            {
+                layout.mouse[gesture as usize] = action;
+            }
+        }
         layout.rotate_cover = flag("rotateCover", layout.rotate_cover);
         layout.edge_auto_hide = flag("edgeAutoHide", layout.edge_auto_hide);
         layout.lyrics_style.alignment = match key.get_u32("lyricsCentered") {
@@ -136,6 +144,9 @@ impl Layout {
             },
         )?;
         key.set_u32("desktopCapsule", u32::from(self.desktop_capsule))?;
+        for (gesture, name, _) in Gesture::ALL {
+            key.set_u32(name, self.mouse[gesture as usize] as u32)?;
+        }
         key.set_u32("rotateCover", u32::from(self.rotate_cover))?;
         key.set_u32("edgeAutoHide", u32::from(self.edge_auto_hide))?;
         key.set_u32("lyricsCentered", self.lyrics_style.alignment as u32)?;

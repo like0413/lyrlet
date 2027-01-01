@@ -86,6 +86,20 @@ impl Desktop {
         Some(tray)
     }
 
+    pub fn toggle_settings(&self) {
+        if settings::is_open() {
+            settings::close();
+        } else {
+            self.show_settings();
+        }
+    }
+
+    fn show_settings(&self) {
+        if let Err(error) = settings::show(self) {
+            crate::diagnostic("settings", format_args!("打开设置失败 {error}"));
+        }
+    }
+
     pub fn sync_settings_theme(&self) {
         settings::sync(self);
     }
@@ -162,6 +176,10 @@ impl Desktop {
                     self.layout.background_transparency = value;
                     continue;
                 }
+                settings::Event::Mouse(gesture, action) => {
+                    self.layout.mouse[gesture as usize] = action;
+                    continue;
+                }
                 settings::Event::LyricsSize(size) => {
                     self.layout.lyrics_style.size = size;
                     continue;
@@ -171,9 +189,7 @@ impl Desktop {
             match event {
                 TrayEvent::Clicked => self.enabled = !self.enabled,
                 TrayEvent::Menu(id) if id == "settings" => {
-                    if let Err(error) = settings::show(self) {
-                        crate::diagnostic("settings", format_args!("打开设置失败 {error}"));
-                    }
+                    self.show_settings();
                 }
                 TrayEvent::Menu(id) if id == "startup" => {
                     if let Err(error) = startup::toggle() {

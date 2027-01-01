@@ -85,7 +85,7 @@ impl Toggle {
             self.restore = next.map(|cmd| (player, cmd));
             if command == SW_RESTORE || command == SW_SHOW {
                 // 跨进程显示是异步的，窗口仍隐藏时置前可能失败。
-                // 仅在右键唤起时短暂等待，期间不阻塞面板的绘制线程。
+                // 仅在唤起时短暂等待，期间不阻塞面板的绘制线程。
                 for _ in 0..8 {
                     let mut pid = 0;
                     GetWindowThreadProcessId(hwnd, Some(&mut pid));

@@ -6,6 +6,14 @@ use super::{
 use cpui::{Context, Offscreen, Rect, Snapshot};
 use std::time::Instant;
 
+struct BadgePixel {
+    x: u32,
+    y: u32,
+    color: u32,
+    alpha: u32,
+    underneath: u32,
+}
+
 struct RingPixel {
     x: u32,
     y: u32,
@@ -21,6 +29,8 @@ pub struct Surface {
     pub(super) lyrics_style: LyricsStyle,
     capsule: bool,
     ring: Vec<RingPixel>,
+    mute_badge: Vec<BadgePixel>,
+    badge_visible: bool,
     ring_end: Option<f32>,
     line_subpixels: u32,
     transparent: bool,
@@ -44,6 +54,8 @@ impl Surface {
             lyrics_style: LyricsStyle::default(),
             capsule: false,
             ring: Vec::new(),
+            mute_badge: Vec::new(),
+            badge_visible: false,
             ring_end: None,
             line_subpixels: 0,
             transparent: false,
@@ -112,6 +124,7 @@ impl Surface {
         } else if changed {
             self.transition = Some((now, self.output.pixels.clone()));
         }
+        self.restore_badge_area();
         // 保存上一次实际呈现的封面，包含唱片角度和可能未结束的交叉淡化。
         if self.volume
             || panel.volume.is_some()
@@ -192,7 +205,7 @@ impl Surface {
             if panel.progress_gradient && !self.capsule {
                 self.line_width = panel.progress_pixels(self.output.width);
             } else {
-                self.progress(panel);
+                self.paint_progress(panel);
             }
         }
         panel.paint_disc(now, self.scale, self.base.snapshot(), &mut self.output);
@@ -202,6 +215,9 @@ impl Surface {
                 let dst = &mut self.output.pixels[i as usize];
                 *dst = lyrics::lerp(*dst, color, t);
             }
+        }
+        if panel.muted && !self.volume {
+            self.draw_mute_badge(panel);
         }
         let m = &panel.marquee;
         let ink = panel.ink_rgb();
@@ -257,6 +273,59 @@ impl Surface {
         }
         panel.transitioning = self.transition.is_some();
         damage
+    }
+
+    // 局部刷新前还原角标下的原图，避免进度环覆盖图标或抗锯齿边缘逐帧变深。
+    fn restore_badge_area(&mut self) {
+        if std::mem::take(&mut self.badge_visible) {
+            for p in &self.mute_badge {
+                self.output.pixels[(p.y * self.output.width + p.x) as usize] = p.underneath;
+            }
+        }
+    }
+
+    // 角标的右侧和下沿与封面外接矩形对齐。按画布 DPI 缓存抗锯齿像素。
+    fn draw_mute_badge(&mut self, panel: &Panel) {
+        if self.mute_badge.is_empty() {
+            let cover = panel.cover_bounds();
+            let scale = self.scale;
+            let radius = 7.5 * scale;
+            let cx = (cover.x + COVER_SIZE) * scale - radius;
+            let cy = (cover.y + COVER_SIZE) * scale - radius;
+            let coverage = |d: f32| (255. * (0.5 - d * scale).clamp(0., 1.)).round() as u32;
+            for y in
+                (cy - radius - 1.) as u32..self.output.height.min((cy + radius + 1.).ceil() as u32)
+            {
+                for x in (cx - radius - 1.) as u32
+                    ..self.output.width.min((cx + radius + 1.).ceil() as u32)
+                {
+                    let u = (x as f32 + 0.5 - cx) / scale;
+                    let v = ((y as f32 + 0.5 - cy) / scale).abs();
+                    let alpha = coverage(u.hypot(v) - 7.5);
+                    if alpha == 0 {
+                        continue;
+                    }
+                    let speaker = (-4.9 - u).max(u + 0.6).max(v - (u + 4.6).max(1.65));
+                    let dx = (u - 2.75).abs();
+                    let t = ((dx + v) * 0.5).min(1.45);
+                    let cross = (dx - t).hypot(v - t) - 0.66;
+                    let color = lyrics::lerp(0xff19191c, 0xffffffff, coverage(speaker.min(cross)));
+                    self.mute_badge.push(BadgePixel {
+                        x,
+                        y,
+                        color,
+                        alpha,
+                        underneath: 0,
+                    });
+                }
+            }
+        }
+        for p in &mut self.mute_badge {
+            let pixel = &mut self.output.pixels[(p.y * self.output.width + p.x) as usize];
+            p.underneath = *pixel;
+            *pixel = lyrics::lerp(*pixel, p.color, p.alpha);
+        }
+        self.badge_visible = true;
     }
 
     // 渐变位于前景下方，终点移动一个物理像素后才需要更新底图。
@@ -345,6 +414,16 @@ impl Surface {
 
     // 只改动线段增减的像素。向后跳转时从静态底图恢复，避免残留。
     pub fn progress(&mut self, panel: &Panel) -> Option<[u32; 4]> {
+        if !self.badge_visible {
+            return self.paint_progress(panel);
+        }
+        self.restore_badge_area();
+        let bounds = self.paint_progress(panel);
+        self.draw_mute_badge(panel);
+        bounds
+    }
+
+    fn paint_progress(&mut self, panel: &Panel) -> Option<[u32; 4]> {
         if panel.volume.is_some() {
             return None;
         }

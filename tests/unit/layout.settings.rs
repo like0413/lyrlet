@@ -22,6 +22,14 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
         background: BackgroundStyle::Transparent,
         background_transparency: 82,
         desktop_capsule: false,
+        mouse: [
+            MouseAction::Settings,
+            MouseAction::Toggle,
+            MouseAction::None,
+            MouseAction::Mute,
+            MouseAction::Previous,
+            MouseAction::Next,
+        ],
         rotate_cover: false,
         edge_auto_hide: false,
         lyrics_hidden: true,
@@ -66,6 +74,9 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
     key.set_u32("desktopZoom", u32::MAX)?;
     key.set_string("occlusion", "invalid")?;
     key.set_u32("desktopCapsule", 2)?;
+    for (_, name, _) in Gesture::ALL {
+        key.set_u32(name, u32::MAX)?;
+    }
     key.set_u32("rotateCover", 2)?;
     key.set_u32("edgeAutoHide", 2)?;
     key.set_u32("lyricsHidden", 0)?;

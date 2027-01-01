@@ -78,7 +78,7 @@ fn settings_window_smoke() -> Result<()> {
     };
     assert_eq!(hit(222., 20.), HTCAPTION as isize);
     assert_eq!(hit(356., 20.), HTCLIENT as isize);
-    for x in [103., 161., 219., 277.] {
+    for x in [74., 132., 190., 248., 306.] {
         assert_eq!(hit(x, 64.), HTCLIENT as isize);
     }
     desktop.layout.floating = Some((80, 100));
@@ -173,7 +173,7 @@ fn settings_window_smoke() -> Result<()> {
     preview("gradient-settings");
     click(320., 313.);
     assert!(matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="right"));
-    click(219., 64.);
+    click(190., 64.);
     preview("lyrics");
     click(254., 180.);
     assert!(
@@ -206,11 +206,23 @@ fn settings_window_smoke() -> Result<()> {
     assert!(
         matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="lyrics-double")
     );
-    click(277., 64.);
+    click(248., 64.);
+    preview("mouse");
+    click(260., 219.);
+    preview("select");
+    click(260., 258.);
+    assert!(matches!(
+        take_events().as_slice(),
+        [Event::Mouse(
+            crate::layout::Gesture::Click,
+            crate::layout::MouseAction::None
+        )]
+    ));
+    click(306., 64.);
     preview("about");
     click(243., 277.);
     assert!(matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="github"));
-    click(103., 64.);
+    click(74., 64.);
     preview("general");
     click(321., 125.);
     assert!(
@@ -228,6 +240,10 @@ fn settings_window_smoke() -> Result<()> {
         SendMessageW(hwnd, WM_CLOSE, None, None);
     }
     assert!(WINDOW.with_borrow(Option::is_none));
+    desktop.toggle_settings();
+    assert!(is_open());
+    desktop.toggle_settings();
+    assert!(!is_open());
     show(&desktop)?;
     drop(desktop);
     assert!(WINDOW.with_borrow(Option::is_none));

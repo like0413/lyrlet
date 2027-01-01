@@ -366,6 +366,11 @@ fn replace_watch(
     }
     *active = next;
     publish(Update::Session(active.as_ref().map(|_| id)));
+    if let Some(watch) = active
+        && volume::muted(&watch.player) == Some(true)
+    {
+        publish(Update::Muted(true));
+    }
     None
 }
 

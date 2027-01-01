@@ -20,6 +20,7 @@ const TITLE_HEIGHT: f32 = 40.;
 
 pub(super) enum Event {
     Tray(TrayEvent),
+    Mouse(crate::layout::Gesture, crate::layout::MouseAction),
     LyricsSize(u32),
     BackgroundTransparency(u32),
 }
@@ -56,6 +57,10 @@ thread_local! {
 
 pub(super) fn take_events() -> Vec<Event> {
     PENDING.take()
+}
+
+pub(super) fn is_open() -> bool {
+    WINDOW.with_borrow(Option::is_some)
 }
 
 pub(super) fn close() {

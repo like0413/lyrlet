@@ -73,10 +73,12 @@ pub enum Update {
     Playback(Playback),
     Progress(Timeline),
     Lyrics(Option<crate::lyrics::Sheet>),
+    Muted(bool),
     Volume { percent: u8, muted: bool },
 }
 
 pub enum VolumeInput {
+    ToggleMute,
     Wheel(i16),
     Set(u8),
 }

@@ -20,7 +20,7 @@ pub fn cover_left(height: f32) -> f32 {
     ((height - COVER_SIZE) / 2.).clamp(0., 14.)
 }
 
-fn cover_rect(height: f32, scale: f32) -> RECT {
+pub(crate) fn cover_rect(height: f32, scale: f32) -> RECT {
     let x = cover_left(height);
     let y = (height - COVER_SIZE) / 2.;
     RECT {
@@ -131,6 +131,51 @@ impl ColorMode {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[repr(u32)]
+pub enum MouseAction {
+    None,
+    Player,
+    Settings,
+    Mute,
+    Toggle,
+    Previous,
+    Next,
+}
+
+impl MouseAction {
+    pub const OPTIONS: [(Self, &'static str); 7] = [
+        (Self::None, "无操作"),
+        (Self::Player, "显示 / 隐藏播放器"),
+        (Self::Settings, "打开 / 关闭设置"),
+        (Self::Mute, "静音 / 取消静音"),
+        (Self::Toggle, "播放 / 暂停"),
+        (Self::Previous, "上一曲"),
+        (Self::Next, "下一曲"),
+    ];
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Gesture {
+    Click,
+    Double,
+    Right,
+    Middle,
+    Back,
+    Forward,
+}
+
+impl Gesture {
+    pub const ALL: [(Self, &'static str, &'static str); 6] = [
+        (Self::Click, "mouseClick", "单击封面"),
+        (Self::Double, "mouseDouble", "双击封面"),
+        (Self::Right, "mouseRight", "右键封面"),
+        (Self::Middle, "mouseMiddle", "中键点击"),
+        (Self::Back, "mouseBack", "侧键（后退）"),
+        (Self::Forward, "mouseForward", "侧键（前进）"),
+    ];
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Layout {
     pub color_mode: ColorMode,
@@ -144,6 +189,7 @@ pub struct Layout {
     pub background: BackgroundStyle,
     pub background_transparency: u32,
     pub desktop_capsule: bool,
+    pub mouse: [MouseAction; Gesture::ALL.len()],
     pub rotate_cover: bool,
     pub edge_auto_hide: bool,
     pub lyrics_style: LyricsStyle,
@@ -164,6 +210,14 @@ impl Default for Layout {
             background: BackgroundStyle::default(),
             background_transparency: 50,
             desktop_capsule: true,
+            mouse: [
+                MouseAction::Player,
+                MouseAction::None,
+                MouseAction::Settings,
+                MouseAction::Mute,
+                MouseAction::Previous,
+                MouseAction::Next,
+            ],
             rotate_cover: true,
             edge_auto_hide: true,
             lyrics_style: LyricsStyle::default(),

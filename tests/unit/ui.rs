@@ -1231,3 +1231,33 @@ fn uneven_samples_are_smoothed_without_masking_seeks() {
     p.apply(Update::Playback(Playback::default()));
     assert!(!p.needs_progress_tick(at(3200)));
 }
+
+#[test]
+fn mute_only_changes_the_cover_and_resets_on_session_change() {
+    let mut panel = Panel {
+        height: 48.,
+        ..Default::default()
+    };
+    panel.apply(Update::Session(Some(1)));
+    panel.apply(art(100));
+    let mut ctx = Context::new(Theme::dark());
+    let mut surface = Surface::new(48., 1.25).unwrap();
+    surface.render(&mut ctx, &mut panel, false);
+    let original = surface.snapshot().pixels.clone();
+    panel.apply(Update::Muted(true));
+    assert!(!panel.showing_volume());
+    surface.render(&mut ctx, &mut panel, false);
+    let shot = surface.snapshot();
+    assert_ne!(shot.pixels, original);
+    for (i, (&a, &b)) in shot.pixels.iter().zip(&original).enumerate() {
+        if a != b {
+            assert!(i % (shot.width as usize) < 52);
+        }
+    }
+    panel.apply(Update::Muted(false));
+    surface.render(&mut ctx, &mut panel, false);
+    assert!(surface.snapshot().pixels == original);
+    panel.apply(Update::Muted(true));
+    panel.apply(Update::Session(Some(2)));
+    assert!(!panel.muted);
+}
