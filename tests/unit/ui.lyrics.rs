@@ -363,9 +363,27 @@ fn lyrics_switch_and_recover_without_stale_frames() {
         assert_eq!(panel.next_frame_ms(), Some(SHIFT_FRAME_MS));
         surface.render_at(&mut ctx, &mut panel, true, time(1750));
         assert_eq!(panel.next_frame_ms(), Some(SCROLL_FRAME_MS));
+        ctx.input.pointer = Some((24., 24.));
+        surface.render_at(&mut ctx, &mut panel, false, time(1755));
+        assert!(panel.show_lyrics && !panel.transitioning);
+        panel.moving = true;
+        ctx.input.pointer = None;
+        surface.render_at(&mut ctx, &mut panel, false, time(1756));
+        assert!(panel.show_lyrics && !panel.transitioning);
+        panel.capsule = true;
+        ctx.input.pointer = Some((60., 2.));
+        surface.render_at(&mut ctx, &mut panel, false, time(1758));
+        assert!(panel.show_lyrics && !panel.transitioning);
+        panel.moving = false;
+        ctx.input.pointer = Some((24., 24.));
+        surface.render_at(&mut ctx, &mut panel, false, time(1759));
+        assert!(panel.show_lyrics && !panel.transitioning);
         ctx.input.pointer = Some((60., 2.));
         surface.render_at(&mut ctx, &mut panel, false, time(1760));
         assert!(!panel.show_lyrics);
+        ctx.input.pointer = Some((24., 24.));
+        surface.render_at(&mut ctx, &mut panel, false, time(1765));
+        assert!(panel.show_lyrics);
         panel.apply(Update::Volume {
             percent: 25,
             muted: false,
@@ -460,12 +478,9 @@ fn partial_updates_match_full_redraw_and_cover_every_changed_pixel() {
 
 #[test]
 fn adaptive_backgrounds_match_full_redraw_and_keep_premultiplied_alpha() {
-    for (background, system_light) in [
-        (crate::layout::BackgroundStyle::Transparent, false),
-        (crate::layout::BackgroundStyle::Transparent, true),
-        (crate::layout::BackgroundStyle::Blur, false),
-        (crate::layout::BackgroundStyle::Blur, true),
-    ] {
+    for (background_transparency, system_light) in
+        [(100, false), (100, true), (50, false), (50, true)]
+    {
         for scale in [1., 1.25, 2.] {
             let light = system_light;
             let mut ctx = Context::new(if light {
@@ -476,7 +491,8 @@ fn adaptive_backgrounds_match_full_redraw_and_keep_premultiplied_alpha() {
             let mut panel = Panel {
                 height: 48.,
                 width: PanelWidth::clamped(190),
-                background,
+                background: BackgroundStyle::Transparent,
+                background_transparency,
                 system_light,
                 ..Default::default()
             };
@@ -502,13 +518,13 @@ fn adaptive_backgrounds_match_full_redraw_and_keep_premultiplied_alpha() {
                         (pixel >> 16) & 255 <= alpha
                             && (pixel >> 8) & 255 <= alpha
                             && pixel & 255 <= alpha,
-                        "not premultiplied: {pixel:#010x}, {background:?}, light={system_light}, scale={scale}, ms={ms}"
+                        "not premultiplied: {pixel:#010x}, transparency={background_transparency}, light={system_light}, scale={scale}, ms={ms}"
                     );
                 }
                 surface.render_at(&mut ctx, &mut panel, false, time);
                 assert!(
                     partial == surface.snapshot().pixels,
-                    "{background:?} light={system_light} scale={scale} ms={ms}"
+                    "transparency={background_transparency} light={system_light} scale={scale} ms={ms}"
                 );
             }
         }
@@ -860,6 +876,9 @@ fn style_changes_rebuild_rows() {
     };
     let (second, width) = rows(&panel);
     assert!(second);
+    panel.capsule = true;
+    surface.render_at(&mut ctx, &mut panel, true, time(450));
+    assert!(rows(&panel).0);
     panel.lyrics_style.single = true;
     panel.lyrics_style.size = 10;
     surface.render_at(&mut ctx, &mut panel, true, time(500));
@@ -869,5 +888,8 @@ fn style_changes_rebuild_rows() {
     assert!(rows(&panel).1 > width);
     panel.lyrics_style.single = false;
     surface.render_at(&mut ctx, &mut panel, true, time(700));
+    assert!(rows(&panel).0);
+    panel.capsule = false;
+    surface.render_at(&mut ctx, &mut panel, true, time(750));
     assert!(rows(&panel).0);
 }

@@ -21,6 +21,7 @@ use windows::{
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const WAKE: u32 = WM_APP + 1;
 const FRAME_TIMER: usize = 1;
+const PROGRESS_TIMER: usize = 5;
 const LAYOUT_TIMER: usize = 2;
 const REMOUNT: u32 = WM_APP + 2;
 const DESKTOP_WAKE: u32 = WM_APP + 3;
@@ -30,7 +31,6 @@ const APPEARANCE: u32 = WM_APP + 8;
 const MOUSE_LEAVE: u32 = 0x02a3;
 const CLASS: windows::core::PCWSTR = w!("LyrletPanel");
 
-mod backdrop;
 mod events;
 mod floating;
 mod layer;
@@ -95,13 +95,14 @@ struct Window {
     edge_auto_hide: bool,
     surface: Surface,
     layer: layer::Layer,
+    shadow: Option<layer::Shadow>,
+    shadow_opacity: u32,
     monitor: layout::Monitor,
     hwnd: HWND,
     scale: f32,
     frame_ms: Option<u32>,
+    progress_timer: bool,
     drag: Option<layout::Drag>,
-    blur_capture: Option<[i32; 4]>,
-    blur_retry: Option<std::time::Instant>,
 }
 impl Drop for Window {
     fn drop(&mut self) {
@@ -164,13 +165,14 @@ impl Window {
                 edge_auto_hide: layout::Layout::default().edge_auto_hide,
                 surface,
                 layer,
+                shadow: None,
+                shadow_opacity: 0,
                 monitor: layout::Monitor::new(parent),
                 hwnd,
                 scale,
                 frame_ms: None,
+                progress_timer: false,
                 drag: None,
-                blur_capture: None,
-                blur_retry: None,
             };
             if GetAncestor(hwnd, GA_PARENT) != parent
                 || GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CHILD.0 == 0
@@ -210,39 +212,21 @@ impl Window {
                 .render(ctx, panel, region.is_some())
                 .or(region)
                 .map(|r| panel.include_cover(r));
+            if let Some(r) = &mut region
+                && panel.rotating_cover()
+                && self.surface.progress(panel).is_some()
+            {
+                *r = cpui::Rect::new(
+                    0.,
+                    0.,
+                    (r.x + r.w).max(panel.height).min(panel.width.logical()),
+                    panel.height,
+                );
+            }
         }
         // 先备好完整帧，防止窗口放大时同步绘制仍读到旧尺寸。
         if resizing {
             self.monitor.place(self.hwnd, width, false)?;
-        }
-        let blur = panel.background == layout::BackgroundStyle::Blur;
-        if blur && !self.monitor.needs_resize(width) && !panel.moving && !panel.resizing {
-            let mut rect = RECT::default();
-            // SAFETY: 只查询当前子窗口的屏幕矩形。
-            unsafe { GetWindowRect(self.hwnd, &mut rect)? };
-            let key = [rect.left, rect.top, rect.right, rect.bottom];
-            if self.blur_capture != Some(key)
-                && self
-                    .blur_retry
-                    .is_none_or(|t| std::time::Instant::now() >= t)
-            {
-                let bitmap = backdrop::capture(rect, (24. * self.scale).round() as i32, self.scale)
-                    .and_then(|image| {
-                        cpui::Bitmap::from_rgba(image.width(), image.height(), image.into_raw())
-                    });
-                self.blur_capture = bitmap.as_ref().map(|_| key);
-                self.blur_retry = bitmap
-                    .is_none()
-                    .then(|| std::time::Instant::now() + std::time::Duration::from_secs(1));
-                panel.set_blur_backdrop(bitmap);
-                if active && self.monitor.visible() {
-                    let _ = self.surface.render(ctx, panel, false);
-                }
-                region = None;
-            }
-        } else if !blur {
-            self.blur_retry = None;
-            self.blur_capture = None;
         }
         let visible = active && self.monitor.visible();
         // 完全被任务栏按钮挡住的歌名无需滚动。遮挡变化时会重新计算。
@@ -284,6 +268,18 @@ impl Window {
                 let _ = ShowWindow(self.hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
             }
         }
+        if self.float.is_some() {
+            self.shadow_opacity = if panel.background == layout::BackgroundStyle::Cover {
+                100
+            } else {
+                100 - panel.background_transparency
+            };
+            if visible {
+                self.sync_shadow();
+            } else {
+                self.shadow = None;
+            }
+        }
         Ok(())
     }
 
@@ -299,6 +295,27 @@ impl Window {
             self.surface.is_transparent(),
             self.slide_offset(),
         )?;
+        Ok(())
+    }
+
+    fn sync_progress_timer(&mut self, panel: &Panel) -> Result<()> {
+        // 已有足够快的歌词或旋转帧时不重复唤醒。独立计时器只提交进度差异。
+        let needed = self.frame_ms.is_none_or(|ms| ms > 60)
+            && !self.collapsed()
+            && self.monitor.visible()
+            && panel.needs_progress_tick(std::time::Instant::now());
+        if needed != self.progress_timer {
+            unsafe {
+                if needed {
+                    if SetTimer(Some(self.hwnd), PROGRESS_TIMER, 50, None) == 0 {
+                        return Err(Error::from_thread().into());
+                    }
+                } else {
+                    let _ = KillTimer(Some(self.hwnd), PROGRESS_TIMER);
+                }
+            }
+            self.progress_timer = needed;
+        }
         Ok(())
     }
 
@@ -528,12 +545,14 @@ impl Window {
                         self.track_leave();
                     }
                     return Ok(input.down
-                        || (previous.is_none() && panel.has_lyrics())
+                        || (panel.has_lyrics()
+                            && panel.hover_controls(previous)
+                                != panel.hover_controls(input.pointer))
                         || panel.hover_target(previous) != panel.hover_target(input.pointer));
                 }
                 MOUSE_LEAVE => {
                     return Ok(input.down
-                        || panel.has_lyrics()
+                        || (panel.has_lyrics() && panel.hover_controls(previous))
                         || panel.hover_target(previous).is_some());
                 }
                 _ => {}

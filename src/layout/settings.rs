@@ -7,14 +7,14 @@ use windows_registry::{CURRENT_USER, Key};
 
 const POSITIONS: [(Position, &str); 3] = [(Auto, "auto"), (Left, "left"), (Right, "right")];
 
-const BACKGROUNDS: [(BackgroundStyle, &str, &str); 3] = [
+const BACKGROUNDS: [(BackgroundStyle, &str, &str); 2] = [
     (BackgroundStyle::Cover, "cover", "background-cover"),
+    // 延用原可调背景的存储值，区分旧版固定全透明模式。
     (
         BackgroundStyle::Transparent,
-        "transparent",
+        "blur",
         "background-transparent",
     ),
-    (BackgroundStyle::Blur, "blur", "background-blur"),
 ];
 
 const KEY: &str = concat!(r"Software\", env!("LYRLET_ID"));
@@ -90,11 +90,17 @@ impl Layout {
         if let Ok(value) = key.get_string("progressPosition") {
             layout.progress_top = value != "bottom";
         }
-        layout.background = key
-            .get_string("backgroundStyle")
-            .ok()
-            .and_then(|v| BACKGROUNDS.iter().find(|b| b.1 == v).map(|b| b.0))
-            .unwrap_or_default();
+        if let Ok(value @ 0..=100) = key.get_u32("blurTransparency") {
+            layout.background_transparency = value;
+        }
+        if let Ok(value) = key.get_string("backgroundStyle") {
+            if value == "transparent" {
+                layout.background = BackgroundStyle::Transparent;
+                layout.background_transparency = 100;
+            } else if let Some((style, ..)) = BACKGROUNDS.iter().find(|b| b.1 == value) {
+                layout.background = *style;
+            }
+        }
         layout.taskbar_first = match key.get_string("occlusion").as_deref() {
             Ok("component") => false,
             Ok("taskbar") => true,
@@ -136,6 +142,7 @@ impl Layout {
         key.set_u32("lyricsFontSize", self.lyrics_style.size)?;
         key.set_u32("lyricsSingleLine", u32::from(self.lyrics_style.single))?;
         key.set_u32("lyricsHidden", u32::from(self.lyrics_hidden))?;
+        key.set_u32("blurTransparency", self.background_transparency)?;
         key.set_u32("desktopZoom", self.desktop_zoom)?;
         key.set_u32("panelWidth", self.width.0)?;
         key.set_string(
@@ -170,7 +177,8 @@ impl Layout {
 
     pub fn select(&mut self, id: &str) {
         match id {
-            "desktop-capsule" => self.desktop_capsule = !self.desktop_capsule,
+            "desktop-default" => self.desktop_capsule = false,
+            "desktop-capsule" => self.desktop_capsule = true,
             "rotate-cover" => self.rotate_cover = !self.rotate_cover,
             "edge-auto-hide" => self.edge_auto_hide = !self.edge_auto_hide,
             "lyrics-single" => self.lyrics_style.single = true,
@@ -178,7 +186,6 @@ impl Layout {
             "lyrics-left" => self.lyrics_style.alignment = LyricsAlignment::Left,
             "lyrics-center" => self.lyrics_style.alignment = LyricsAlignment::Center,
             "lyrics" => self.lyrics_hidden = !self.lyrics_hidden,
-            "custom" if matches!(self.position, Custom(_)) => self.floating = None,
             "progress-line" => self.progress_gradient = false,
             "progress-gradient" => self.progress_gradient = true,
             "progress-top" => self.progress_top = true,
@@ -192,7 +199,6 @@ impl Layout {
                 if let Some((style, ..)) = BACKGROUNDS.iter().find(|b| b.2 == id) {
                     self.background = *style;
                 } else if let Some(p) = POSITIONS.iter().find(|p| p.1 == id) {
-                    self.floating = None;
                     self.position = p.0;
                 }
             }

@@ -82,3 +82,14 @@ impl Layer {
         }
     }
 }
+
+#[test]
+fn rim_is_subtle_and_preserves_transparency() {
+    assert_eq!(highlight(0, 48), 0);
+    assert_eq!(highlight(0x80000000, 48), 0x80181818);
+    assert_eq!(highlight(0xffffffff, 48), 0xffffffff);
+    assert_eq!(glow(0., 22.), 0);
+    assert_eq!(glow(1., 22.), 0);
+    assert!(glow(0.42, 22.) > glow(0.65, 22.));
+    assert_eq!(glow(0.42, 0.), 0);
+}

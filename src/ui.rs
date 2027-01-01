@@ -1,3 +1,4 @@
+mod controls;
 mod disc;
 mod lyrics;
 mod surface;
@@ -245,12 +246,15 @@ pub struct Panel {
     pub capsule: bool,
     pub rotate_cover: bool,
     disc: disc::Disc,
+    controls: controls::Motion,
     pub lyrics_style: LyricsStyle,
     pub progress_top: bool,
     pub progress_gradient: bool,
     pub background: BackgroundStyle,
+    pub background_transparency: u32,
     pub system_light: bool,
     progress: f64,
+    correction_ms: f64,
     theme: Option<u32>,
     pub height: f32,
     pub session: Option<u64>,
@@ -259,7 +263,6 @@ pub struct Panel {
     marquee: Marquee,
     artist: String,
     art: Option<(Bitmap, Bitmap)>,
-    blurred: Option<Bitmap>,
     fade: Option<Fade>,
     playback: Playback,
     lyrics: Option<Box<lyrics::View>>,
@@ -279,12 +282,15 @@ impl Default for Panel {
             capsule: false,
             rotate_cover: crate::layout::Layout::default().rotate_cover,
             disc: disc::Disc::default(),
+            controls: controls::Motion::default(),
             lyrics_style: LyricsStyle::default(),
             progress_top: true,
             progress_gradient: false,
             background: BackgroundStyle::default(),
+            background_transparency: crate::layout::Layout::default().background_transparency,
             system_light: false,
             progress: 0.,
+            correction_ms: 0.,
             theme: None,
             height: 0.,
             session: None,
@@ -293,7 +299,6 @@ impl Default for Panel {
             marquee: Marquee::default(),
             artist: String::new(),
             art: None,
-            blurred: None,
             fade: None,
             playback: Playback::default(),
             lyrics: None,
@@ -347,20 +352,19 @@ impl Panel {
         if background != BackgroundStyle::Cover {
             self.fade = None;
         }
-        if background != BackgroundStyle::Blur {
-            self.blurred = None;
-        }
-    }
-
-    pub fn set_blur_backdrop(&mut self, backdrop: Option<Bitmap>) {
-        self.blurred = backdrop;
     }
 
     fn backdrop(&self) -> Color {
         match self.background {
             BackgroundStyle::Cover => BACKGROUND,
-            BackgroundStyle::Transparent => Color::hex(0x000000).alpha(0.),
-            BackgroundStyle::Blur => Color::hex(0x0b1220).alpha(0.52),
+            BackgroundStyle::Transparent => {
+                let color = if self.light_theme() {
+                    WHITE
+                } else {
+                    Color::hex(0)
+                };
+                color.alpha(1. - self.background_transparency as f32 / 100.)
+            }
         }
     }
 
@@ -370,6 +374,11 @@ impl Panel {
 
     fn buttons_left(&self) -> f32 {
         self.width.logical() - RIGHT_PAD - BUTTON * 3.
+    }
+
+    // 封面及其周围的留白属于拖动区，指针经过时保持歌词。
+    pub fn hover_controls(&self, point: Option<(f32, f32)>) -> bool {
+        point.is_some_and(|(x, _)| x >= self.text_left())
     }
 
     // 只比较会出现悬停高亮的位置。点击和按下状态仍由 CPUI 处理。
@@ -395,18 +404,43 @@ impl Panel {
     fn text_width(&self) -> f32 {
         self.buttons_left() - self.text_left()
     }
-    // 复用已有动画帧推进进度条，无需额外查询媒体会话。
+    // 播放器时间轴仍供歌词使用。视觉进度单独校时，避免推送抖动让进度条倒退。
+    fn display_ms(&self, sample: crate::media::Timeline, now: Instant) -> f64 {
+        let elapsed = now
+            .saturating_duration_since(sample.sampled_at)
+            .as_secs_f64();
+        let elapsed = if self.playback.extrapolate {
+            elapsed
+        } else {
+            elapsed.min(3.)
+        };
+        let delta = elapsed * self.playback.rate_milli as f64;
+        sample.position_ms + delta + self.correction_ms * (1. - delta / 4000.).max(0.)
+    }
+
+    pub fn needs_progress_tick(&self, now: Instant) -> bool {
+        self.playback.playing
+            && self.playback.rate_milli > 0
+            && self.volume.is_none()
+            && self.progress < 1.
+            && (self.capsule || !self.progress_gradient)
+            && self.timeline.is_some_and(|s| {
+                s.duration_ms > 0
+                    && (self.playback.extrapolate
+                        || now.saturating_duration_since(s.sampled_at) < Duration::from_secs(3))
+            })
+    }
+
     pub fn advance_progress(&mut self, now: Instant) -> bool {
-        if !self.playback.extrapolate || !self.playback.playing {
+        if !self.playback.playing
+            || (!self.playback.extrapolate && self.progress_gradient && !self.capsule)
+        {
             return false;
         }
         let Some(mut sample) = self.timeline else {
             return false;
         };
-        sample.position_ms += now
-            .saturating_duration_since(sample.sampled_at)
-            .as_secs_f64()
-            * self.playback.rate_milli as f64;
+        sample.position_ms = self.display_ms(sample, now);
         let next = sample.fraction();
         if next <= self.progress {
             return false;
@@ -431,9 +465,9 @@ impl Panel {
                     progress_top: self.progress_top,
                     progress_gradient: self.progress_gradient,
                     background: self.background,
+                    background_transparency: self.background_transparency,
                     system_light: self.system_light,
                     art: self.art.take(),
-                    blurred: self.blurred.take(),
                     theme: self.theme,
                     fade: self.fade.take(),
                     height: self.height,
@@ -444,6 +478,7 @@ impl Panel {
                 // 同名同歌手也可能是另一张专辑的版本，曲目事件已在媒体线程去重。
                 self.marquee = Marquee::default();
                 self.progress = 0.;
+                self.correction_ms = 0.;
                 self.transitioning = false;
                 self.lyrics = None;
                 self.timeline = None;
@@ -471,7 +506,27 @@ impl Panel {
                 })
             }
             Update::Progress(sample) => {
-                self.progress = sample.fraction();
+                let mut display = sample;
+                let mut correction = 0.;
+                if self.playback.playing
+                    && (self.capsule || !self.progress_gradient)
+                    && let Some(old) = self.timeline
+                    && old.duration_ms == sample.duration_ms
+                    && sample.duration_ms > 0
+                    && sample.position_ms > 0.
+                    && sample.position_ms < sample.duration_ms as f64
+                {
+                    let predicted = self.display_ms(old, sample.sampled_at);
+                    let error = predicted - sample.position_ms;
+                    // 小偏差摊到随后四秒，跳播、归零和结束立即响应。
+                    if error.abs() < 1000. {
+                        display.position_ms =
+                            predicted.max(self.progress * sample.duration_ms as f64);
+                        correction = display.position_ms - sample.position_ms;
+                    }
+                }
+                self.correction_ms = correction;
+                self.progress = display.fraction();
                 self.timeline = Some(sample);
                 if let Some(view) = &mut self.lyrics {
                     self.lyrics_dirty |= view.sync(sample, self.playback);
@@ -484,12 +539,14 @@ impl Panel {
                 }
             }
             Update::Playback(playback) => {
-                // 恢复播放时重新锚定最后确认的位置，不把暂停时长计入歌词。
-                if playback.playing
-                    && !self.playback.playing
-                    && let Some(t) = &mut self.timeline
+                if self.playback.playing != playback.playing
+                    || self.playback.rate_milli != playback.rate_milli
                 {
-                    t.sampled_at = Instant::now();
+                    self.correction_ms = 0.;
+                    if let Some(t) = &mut self.timeline {
+                        t.position_ms = self.progress * t.duration_ms as f64;
+                        t.sampled_at = Instant::now();
+                    }
                 }
                 self.playback = playback;
                 if let (Some(view), Some(sample)) = (&mut self.lyrics, self.timeline) {
@@ -504,7 +561,7 @@ impl Panel {
             return;
         }
         let previous = self.art.take().and_then(|(_, background)| {
-            (self.background == BackgroundStyle::Cover).then_some(background)
+            (self.background == BackgroundStyle::Cover || next.is_some()).then_some(background)
         });
         if let Some(background) = previous {
             // 连续切歌时仅在打断渐变的那一帧合成当前底图，避免跳到中间歌曲。
@@ -567,12 +624,12 @@ impl Panel {
         if let Some(v) = &mut self.lyrics {
             v.release();
         }
+        self.controls = controls::Motion::default();
         self.disc.stop();
         self.show_lyrics = false;
         self.transitioning = false;
         self.dismiss_volume();
         self.fade = None;
-        self.blurred = None;
         self.marquee.mask = None;
     }
 
@@ -611,7 +668,7 @@ impl Panel {
             return;
         }
         // 封面渐变会暂时加快计时器，避免文字随之加速。
-        if (self.fade.is_some() || self.transitioning)
+        if (self.fade.is_some() || self.transitioning || self.controls.active())
             && m.last_step.is_some_and(|last| {
                 now.saturating_duration_since(last) < Duration::from_millis(u64::from(ms) * 3 / 4)
             })
@@ -622,13 +679,13 @@ impl Panel {
         m.last_step = Some(now);
     }
 
-    fn rotating_cover(&self) -> bool {
+    pub fn rotating_cover(&self) -> bool {
         self.capsule && self.rotate_cover && self.art.is_some() && self.volume.is_none()
     }
 
     // 循环衔接时保持滚动节拍，渐变期间共用更快的计时器。
     pub fn next_frame_ms(&self) -> Option<u32> {
-        if self.fade.is_some() || self.transitioning {
+        if self.fade.is_some() || self.transitioning || self.controls.active() {
             return Some(16);
         }
         if let Some(v) = &self.volume {
@@ -643,7 +700,7 @@ impl Panel {
             );
         }
         if !self.playback.playing {
-            return None;
+            return self.disc.slowing().then_some(30);
         }
         let text = if self.show_lyrics {
             self.lyrics.as_ref().and_then(|view| view.next)
@@ -660,6 +717,9 @@ impl Panel {
 
     // 在 advance 之前查询，保证封面渐变的最后一帧仍然整窗重绘。
     pub fn scroll_bounds(&self) -> Option<Rect> {
+        if self.controls.active() {
+            return None;
+        }
         if (self.transitioning || self.show_lyrics) && self.fade.is_none() && self.volume.is_none()
         {
             return Some(Rect::new(
@@ -670,7 +730,7 @@ impl Panel {
             ));
         }
         if self.rotating_cover()
-            && self.playback.playing
+            && (self.playback.playing || self.disc.slowing())
             && self.fade.is_none()
             && self.marquee.interval_ms.is_none()
         {
@@ -806,6 +866,9 @@ impl App for Panel {
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
         let scale = ui.scale_factor();
+        if self.show_lyrics || self.volume.is_some() {
+            self.controls = controls::Motion::default();
+        }
         let width = self.width.pixels(scale) as f32 / scale;
         let ink = self.ink();
         let light_on_dark = self.light_on_dark();
@@ -824,18 +887,6 @@ impl App for Panel {
                             ui.image(&fade.previous).size(width, self.height);
                         });
                     }
-                }
-                if self.background == BackgroundStyle::Blur
-                    && let Some(backdrop) = &self.blurred
-                {
-                    ui.image(backdrop).size(width, self.height);
-                }
-                // 磨砂底图已压暗，浅色模式在前景下方叠加浅色遮罩。
-                if self.light_theme() && self.background == BackgroundStyle::Blur {
-                    ui.stack()
-                        .size(width, self.height)
-                        .bg(Color::hex(0xffffff).alpha(0.76))
-                        .children(|_| {});
                 }
                 if let Some(v) = &self.volume {
                     ui.canvas(width, self.height)
@@ -898,12 +949,21 @@ impl App for Panel {
                                         self.labels(ui);
                                     });
                             });
+                        let now = self.controls.frame_time.unwrap_or_else(Instant::now);
+                        let morph = self.controls.playback(self.playback.playing, now);
                         for action in [Action::Previous, Action::Toggle, Action::Next] {
                             let enabled = self.playback.enabled[action as usize];
                             let response = ui.canvas(BUTTON, BUTTON).paint(|p| {
                                 let r = p.response();
+
                                 if enabled && r.hovered() {
-                                    p.rounded(Rect::new(1., 1., 30., 30.), 5., ink.alpha(0.12));
+                                    let radius = if self.capsule { 15. } else { 5. };
+                                    let half = 15.;
+                                    p.rounded(
+                                        Rect::new(16. - half, 16. - half, 2. * half, 2. * half),
+                                        radius,
+                                        ink.alpha(0.12),
+                                    );
                                 }
                                 let color = ink.alpha(if !enabled {
                                     0.35
@@ -912,7 +972,7 @@ impl App for Panel {
                                 } else {
                                     1.
                                 });
-                                icon(p, action, self.playback.playing, color, scale);
+                                controls::icon(p, action, morph, color, scale);
                             });
                             if enabled && response.clicked() {
                                 self.clicked = Some(action);
@@ -938,7 +998,7 @@ fn volume_indicator(
         Rect::new(0., 0., width, height),
         0.,
         if light_on_dark {
-            Color::hex(0x10172b).alpha(0.62)
+            Color::hex(0).alpha(0.62)
         } else {
             Color::hex(0xffffff).alpha(0.82)
         },
@@ -1023,64 +1083,6 @@ fn artist_label(p: &mut Painter<'_>, text: &str, available: f32, ink: Color) {
         format_args!("{}…", &text[..end]),
         color,
     );
-}
-
-// Lucide 图标采用 24 × 24 坐标系，居中绘制在 32 × 32 按钮内。把填充和 2 单位描边
-// 合并成一条外轮廓，避免半透明的禁用图标在描边处重复混色。
-fn icon(p: &mut Painter<'_>, action: Action, playing: bool, color: Color, scale: f32) {
-    use std::f32::consts::PI;
-    const UNIT: f32 = 16. / 24.;
-    let pos = |v: f32| 8. + v * UNIT;
-    if action == Action::Toggle && playing {
-        // 先确定整数像素宽度和间距，避免两根竖线的边缘分别取整后相差一像素。
-        let width = (7. * UNIT * scale).round();
-        let gap = (2. * UNIT * scale).round().max(1.);
-        let left = (16. * scale - width - gap / 2.).round();
-        for x in [left, left + width + gap] {
-            p.rounded(
-                Rect::new(x / scale, pos(2.), width / scale, 20. * UNIT),
-                2. * UNIT,
-                color,
-            );
-        }
-        return;
-    }
-
-    // 三个圆心分别在底边两端和尖端。上一曲将下一曲旋转半圈。
-    let (base, tip, half_height, rotation) = match action {
-        Action::Toggle => (7., 19., 7., 0.),
-        Action::Next => (5., 15., 6., 0.),
-        Action::Previous => (19., 9., -6., PI),
-    };
-    if action != Action::Toggle {
-        let left = if action == Action::Previous { 2. } else { 20. };
-        p.rounded(
-            Rect::new(pos(left), pos(3.), 2. * UNIT, 18. * UNIT),
-            UNIT,
-            color,
-        );
-    }
-
-    let radius = 3. * UNIT;
-    let angle = (pos(tip) - pos(base))
-        .abs()
-        .atan2((half_height * UNIT).abs());
-    let mut path = Path::new();
-    path.arc(
-        (pos(base), pos(12. - half_height)),
-        radius,
-        rotation - PI,
-        rotation - angle,
-    )
-    .arc((pos(tip), 16.), radius, rotation - angle, rotation + angle)
-    .arc(
-        (pos(base), pos(12. + half_height)),
-        radius,
-        rotation + angle,
-        rotation + PI,
-    )
-    .close();
-    p.fill_path(&path, FillRule::NonZero, color);
 }
 
 #[cfg(test)]

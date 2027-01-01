@@ -5,6 +5,7 @@ use std::time::Instant;
 #[derive(Default)]
 pub(super) struct Disc {
     last: Option<Instant>,
+    braking: Option<Instant>,
     seconds: f64,
     pixels: Vec<u32>,
     side: usize,
@@ -52,14 +53,7 @@ impl Panel {
         let bounds = self.cover_bounds();
         let cover = &self.art.as_ref().unwrap().0;
         let disc = &mut self.disc;
-        if self.playback.playing {
-            if let Some(last) = disc.last.replace(now) {
-                disc.seconds =
-                    (disc.seconds + now.saturating_duration_since(last).as_secs_f64()) % 20.;
-            }
-        } else {
-            disc.stop();
-        }
+        disc.advance(now, self.playback.playing);
         let diameter = COVER_SIZE * scale;
         let side = (diameter * 1.5).ceil().min(cover.size().0 as f32) as usize;
         if disc.side != side {
@@ -117,6 +111,33 @@ impl Panel {
 impl Disc {
     pub(super) fn stop(&mut self) {
         self.last = None;
+        self.braking = None;
+    }
+
+    pub(super) fn slowing(&self) -> bool {
+        self.braking.is_some()
+    }
+
+    fn advance(&mut self, now: Instant, playing: bool) {
+        if playing {
+            self.braking = None;
+            if let Some(last) = self.last.replace(now) {
+                self.seconds =
+                    (self.seconds + now.saturating_duration_since(last).as_secs_f64()) % 20.;
+            }
+        } else if let Some(last) = self.last {
+            let start = *self.braking.get_or_insert(now);
+            // 对线性降速积分，掉帧不会改变最终停下的角度。
+            const BRAKE: f64 = 0.6;
+            let elapsed =
+                |at: Instant| at.saturating_duration_since(start).as_secs_f64().min(BRAKE);
+            let distance = |t: f64| t - t * t / (2. * BRAKE);
+            self.seconds = (self.seconds + distance(elapsed(now)) - distance(elapsed(last))) % 20.;
+            self.last = Some(now);
+            if elapsed(now) >= BRAKE {
+                self.stop();
+            }
+        }
     }
 
     fn sample(&self, u: f32, v: f32) -> u32 {

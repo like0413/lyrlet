@@ -93,17 +93,15 @@ fn choice(
     items: &[(&'static str, &str)],
 ) {
     setting(ui, title, |ui| {
-        // 悬浮时再次点已选的任务栏位置也要触发停靠。
-        let mut clicked = false;
         let changed = ui
             .segmented(&mut selected)
             .aria_label(title)
             .children(|group| {
                 for &(id, label) in items {
-                    clicked |= group.item(id, label).clicked();
+                    group.item(id, label);
                 }
             });
-        if changed || clicked {
+        if changed {
             menu(selected);
         }
     });
@@ -136,7 +134,7 @@ impl App for Settings {
                         ui.quit();
                     }
                 });
-            ui.column().w_fill().px(18).pt(6).gap(5).children(|ui| {
+            ui.column().fill().pt(6).gap(5).children(|ui| {
                 ui.row().w_fill().justify_center().pb(13).children(|ui| {
                     ui.tabs(
                         &mut self.page,
@@ -148,7 +146,14 @@ impl App for Settings {
                         ],
                     );
                 });
-                ui.key(self.page, |ui| self.content(ui));
+                ui.key(self.page, |ui| {
+                    ui.scroll()
+                        .fill()
+                        .px(18)
+                        .pb(18)
+                        .gap(5)
+                        .children(|ui| self.content(ui));
+                });
             });
         });
     }
@@ -160,21 +165,56 @@ impl Settings {
         let l = m.layout;
         match self.page {
             Page::Panel => {
-                section(ui, "显示与位置");
+                section(ui, "通用");
                 choice(
                     ui,
                     "背景样式",
                     match l.background {
                         BackgroundStyle::Cover => "background-cover",
                         BackgroundStyle::Transparent => "background-transparent",
-                        BackgroundStyle::Blur => "background-blur",
                     },
                     &[
-                        ("background-cover", "模糊封面"),
+                        ("background-cover", "封面模糊"),
                         ("background-transparent", "透明"),
-                        ("background-blur", "背景模糊"),
                     ],
                 );
+                if l.background == BackgroundStyle::Transparent {
+                    setting(ui, "背景透明度", |ui| {
+                        let mut value = l.background_transparency;
+                        if ui
+                            .slider(&mut value, 0..=100)
+                            .w(138)
+                            .aria_label("背景透明度")
+                            .changed()
+                        {
+                            emit(Event::BackgroundTransparency(value));
+                        }
+                        ui.text(format!("{value}%")).w(44);
+                    });
+                }
+                choice(
+                    ui,
+                    "进度条样式",
+                    if l.progress_gradient {
+                        "progress-gradient"
+                    } else {
+                        "progress-line"
+                    },
+                    &[("progress-line", "线条"), ("progress-gradient", "竖型渐变")],
+                );
+                if !l.progress_gradient {
+                    choice(
+                        ui,
+                        "线条位置",
+                        if l.progress_top {
+                            "progress-top"
+                        } else {
+                            "progress-bottom"
+                        },
+                        &[("progress-top", "顶部"), ("progress-bottom", "底部")],
+                    );
+                }
+                section(ui, "任务栏");
                 let position = match l.position {
                     Position::Auto => "auto",
                     Position::Left => "left",
@@ -207,29 +247,22 @@ impl Settings {
                     },
                     &[("component", "面板优先"), ("taskbar", "任务栏优先")],
                 );
-                choice(
-                    ui,
-                    "进度条样式",
-                    if l.progress_gradient {
-                        "progress-gradient"
-                    } else {
-                        "progress-line"
-                    },
-                    &[("progress-line", "线条"), ("progress-gradient", "竖型渐变")],
-                );
-                choice(
-                    ui,
-                    "线条位置",
-                    if l.progress_top {
-                        "progress-top"
-                    } else {
-                        "progress-bottom"
-                    },
-                    &[("progress-top", "顶部"), ("progress-bottom", "底部")],
-                );
                 section(ui, "桌面悬浮");
-                toggle(ui, "胶囊模式", l.desktop_capsule, "desktop-capsule");
-                toggle(ui, "胶囊封面旋转", l.rotate_cover, "rotate-cover");
+                if l.floating.is_some() {
+                    choice(
+                        ui,
+                        "样式",
+                        if l.desktop_capsule {
+                            "desktop-capsule"
+                        } else {
+                            "desktop-default"
+                        },
+                        &[("desktop-default", "默认"), ("desktop-capsule", "胶囊")],
+                    );
+                }
+                if l.desktop_capsule {
+                    toggle(ui, "胶囊封面旋转", l.rotate_cover, "rotate-cover");
+                }
                 toggle(ui, "贴边自动隐藏", l.edge_auto_hide, "edge-auto-hide");
             }
             Page::General => {
@@ -262,11 +295,7 @@ impl Settings {
                 );
                 choice(
                     ui,
-                    if l.desktop_capsule && l.floating.is_some() {
-                        "非胶囊行数"
-                    } else {
-                        "歌词行数"
-                    },
+                    "歌词行数",
                     if l.lyrics_style.single {
                         "lyrics-single"
                     } else {

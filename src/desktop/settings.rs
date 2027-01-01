@@ -15,12 +15,13 @@ use windows::{
 mod view;
 const CLASS: windows::core::PCWSTR = w!("LyrletSettings");
 const WIDTH: f32 = 380.;
-const HEIGHT: f32 = 631.;
+const HEIGHT: f32 = 670.;
 const TITLE_HEIGHT: f32 = 40.;
 
 pub(super) enum Event {
     Tray(TrayEvent),
     LyricsSize(u32),
+    BackgroundTransparency(u32),
 }
 
 struct Model {
@@ -265,7 +266,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 }
             }
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | 0x02a3 | WM_CAPTURECHANGED
-            | WM_KEYDOWN | WM_CHAR => {
+            | WM_MOUSEWHEEL | WM_KEYDOWN | WM_CHAR => {
                 if msg == WM_MOUSEMOVE {
                     let mut tracking = TRACKMOUSEEVENT {
                         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -283,6 +284,17 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     input.shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
                     input.command = GetKeyState(VK_CONTROL.0 as i32) < 0;
                     match msg {
+                        WM_MOUSEWHEEL => {
+                            let mut pt = POINT {
+                                x: lp.0 as i16 as i32,
+                                y: (lp.0 >> 16) as i16 as i32,
+                            };
+                            if !ScreenToClient(hwnd, &mut pt).as_bool() {
+                                return;
+                            }
+                            input.pointer = Some((pt.x as f32 / w.scale, pt.y as f32 / w.scale));
+                            input.scroll -= (wp.0 >> 16) as i16 as f32 * 55. / WHEEL_DELTA as f32;
+                        }
                         WM_KEYDOWN => {
                             let key = match VIRTUAL_KEY(wp.0 as u16) {
                                 VK_TAB => Key::Tab,

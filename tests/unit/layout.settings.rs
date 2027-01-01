@@ -19,7 +19,8 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
         taskbar_first: false,
         progress_top: true,
         progress_gradient: true,
-        background: BackgroundStyle::Blur,
+        background: BackgroundStyle::Transparent,
+        background_transparency: 82,
         desktop_capsule: false,
         rotate_cover: false,
         edge_auto_hide: false,
@@ -31,6 +32,17 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
         },
     };
     assert_eq!(Layout::read(&key), Layout::default());
+    key.set_u32("blurTransparency", 73)?;
+    key.set_string("backgroundStyle", "blur")?;
+    let adjustable = Layout::read(&key);
+    assert_eq!(adjustable.background, BackgroundStyle::Transparent);
+    assert_eq!(adjustable.background_transparency, 73);
+    key.set_string("backgroundStyle", "transparent")?;
+    let legacy = Layout::read(&key);
+    assert_eq!(legacy.background, BackgroundStyle::Transparent);
+    assert_eq!(legacy.background_transparency, 100);
+    legacy.write(&key)?;
+    assert_eq!(Layout::read(&key), legacy);
     key.set_u32("lyricsCentered", 1)?;
     assert_eq!(
         Layout::read(&key).lyrics_style.alignment,
@@ -63,6 +75,7 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
     key.set_u32("lyricsSingleLine", 2)?;
     key.set_u32("positionLocked", 2)?;
     key.set_u32("widthLocked", 2)?;
+    key.set_u32("blurTransparency", 101)?;
     key.set_string("backgroundStyle", "invalid")?;
     assert_eq!(Layout::read(&key), Layout::default());
     Ok(())
@@ -102,7 +115,7 @@ fn settings_choices_are_independent() {
         layout.select(id);
         assert_eq!(layout.background, style);
     }
-    assert_eq!(layout.background, BackgroundStyle::Blur);
+    assert_eq!(layout.background, BackgroundStyle::Transparent);
     layout.select("background-cover");
     layout.select("auto");
     layout.select("taskbar");
@@ -124,15 +137,15 @@ fn color_mode_follows_system_unless_overridden() {
 }
 
 #[test]
-fn reselecting_position_docks_without_losing_the_saved_offset() {
+fn changing_taskbar_position_preserves_desktop_coordinates() {
     for (position, id) in POSITIONS.into_iter().chain([(Custom(40000), "custom")]) {
         let mut layout = Layout {
-            position,
+            position: Custom(40000),
             floating: Some((80, 100)),
             ..Layout::default()
         };
         layout.select(id);
-        assert_eq!(layout.floating, None);
+        assert_eq!(layout.floating, Some((80, 100)));
         assert_eq!(layout.position, position);
     }
 }

@@ -86,38 +86,98 @@ fn settings_window_smoke() -> Result<()> {
     sync(&desktop);
     paint();
     preview("floating");
-    click(319., 219.);
-    assert!(matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="right"));
+    click(320., 164.);
+    assert!(
+        matches!(take_events().as_slice(),[Event::Tray(TrayEvent::Menu(id))] if id=="background-transparent")
+    );
+    desktop.layout.select("background-transparent");
+    desktop.layout.background_transparency = 73;
+    sync(&desktop);
+    paint();
+    preview("transparent");
+    click(250., 219.);
+    assert!(matches!(
+        take_events().last(),
+        Some(Event::BackgroundTransparency(1..=99))
+    ));
+    let wheel = |delta: i16| unsafe {
+        let mut pt = POINT { x: 100, y: 300 };
+        let _ = ClientToScreen(hwnd, &mut pt);
+        SendMessageW(
+            hwnd,
+            WM_MOUSEWHEEL,
+            Some(WPARAM((delta as u16 as usize) << 16)),
+            Some(LPARAM((pt.x as u16 as isize) | ((pt.y as isize) << 16))),
+        );
+        paint();
+    };
+    wheel(-120);
+    preview("blur-scroll");
+    click(321., 627.);
+    assert!(
+        matches!(take_events().as_slice(),[Event::Tray(TrayEvent::Menu(id))] if id=="edge-auto-hide")
+    );
+    wheel(120);
+    desktop.layout.select("background-cover");
+    sync(&desktop);
+    paint();
+    click(265., 517.);
+    assert!(
+        matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="desktop-default")
+    );
+    desktop.layout.select("desktop-default");
+    assert!(!desktop.layout.desktop_capsule);
+    sync(&desktop);
+    paint();
+    preview("desktop-default");
+    click(321., 572.);
+    assert!(
+        matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="edge-auto-hide")
+    );
+    click(321., 517.);
+    assert!(
+        matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="desktop-capsule")
+    );
+    desktop.layout.select("desktop-capsule");
+    assert!(desktop.layout.desktop_capsule && !desktop.layout.lyrics_style.single);
+    sync(&desktop);
+    paint();
+    click(319., 368.);
+    assert!(take_events().is_empty());
+    click(265., 368.);
+    assert!(matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="left"));
     desktop.layout.position = crate::layout::Position::Custom(40000);
     sync(&desktop);
     paint();
     preview("custom");
-    click(315., 219.);
-    assert!(matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="custom"));
+    click(315., 368.);
+    assert!(take_events().is_empty());
     desktop.layout = Layout::default();
     sync(&desktop);
     paint();
-    click(302., 329.);
+    click(302., 219.);
     assert!(
         matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="progress-gradient")
     );
-    click(321., 478.);
-    assert!(
-        matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="desktop-capsule")
-    );
-    click(321., 533.);
+    click(321., 517.);
     assert!(
         matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="rotate-cover")
     );
-    click(321., 588.);
+    click(321., 572.);
     assert!(
         matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="edge-auto-hide")
     );
+    desktop.layout.select("progress-gradient");
+    sync(&desktop);
+    paint();
+    preview("gradient-settings");
+    click(320., 313.);
+    assert!(matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="right"));
     click(219., 64.);
     preview("lyrics");
-    click(321., 180.);
+    click(254., 180.);
     assert!(
-        matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="lyrics-center")
+        matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="lyrics-left")
     );
     desktop.layout.lyrics_style.alignment = crate::layout::LyricsAlignment::Center;
     sync(&desktop);

@@ -98,6 +98,7 @@ fn floating_smoke() -> Result<()> {
     };
     w.pointer(&msg, &mut ctx, &mut panel)?;
     w.render(&mut ctx, &mut panel, None, true)?;
+    assert!(w.shadow.is_some());
     let popup = w.hwnd;
     panel.apply(Update::Playback(media::Playback::default()));
     panel.apply(Update::Session(Some(2)));
@@ -234,6 +235,27 @@ fn floating_smoke() -> Result<()> {
     assert!(w.sync_host(saved, panel.width)?);
     w.render(&mut ctx, &mut panel, None, true)?;
     assert!(panel.capsule && !panel.lyrics_style.single);
+    // 静态内容只启动进度计时器，已有动画帧和暂停时不再额外唤醒。
+    panel.apply(Update::Playback(media::Playback::playing_for_test()));
+    panel.apply(Update::Progress(media::Timeline::test(0.25)));
+    w.render(&mut ctx, &mut panel, None, true)?;
+    w.sync_progress_timer(&panel)?;
+    assert!(!w.progress_timer && w.frame_ms.is_some());
+    std::thread::sleep(std::time::Duration::from_millis(230));
+    w.render(&mut ctx, &mut panel, None, true)?;
+    w.sync_progress_timer(&panel)?;
+    assert!(w.progress_timer && w.frame_ms.is_none());
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let mut tick = MSG::default();
+    assert!(unsafe {
+        PeekMessageW(&mut tick, Some(w.hwnd), WM_TIMER, WM_TIMER, PM_REMOVE).as_bool()
+    });
+    assert_eq!(tick.wParam.0, PROGRESS_TIMER);
+    assert!(panel.advance_progress(std::time::Instant::now()));
+    w.progress(&panel)?;
+    panel.apply(Update::Playback(media::Playback::default()));
+    w.sync_progress_timer(&panel)?;
+    assert!(!w.progress_timer);
     // 从右上角放大，回到任务栏后再拖出，检查两个宿主的实际像素尺寸。
     let (x, y) = w.float.as_ref().unwrap().position;
     let width = panel.width.pixels(w.scale);
@@ -276,6 +298,7 @@ fn floating_smoke() -> Result<()> {
     w.pointer(&msg, &mut ctx, &mut panel)?;
     w.render(&mut ctx, &mut panel, None, true)?;
     assert_eq!(w.hwnd, w.child);
+    assert!(w.shadow.is_none());
     assert!(!panel.capsule && !panel.lyrics_style.single);
     unsafe {
         GetWindowRect(w.hwnd, &mut rect)?;
@@ -406,7 +429,7 @@ fn capsule_rotation_perf() -> Result<()> {
                         let now = Instant::now();
                         let region = panel.scroll_bounds();
                         panel.scroll_tick(now);
-                        if panel.advance_progress(now) {
+                        if panel.advance_progress(now) && !panel.rotating_cover() {
                             w.progress(&panel)?;
                         }
                         w.render(&mut ctx, &mut panel, region, true)?;
@@ -432,10 +455,22 @@ fn capsule_rotation_perf() -> Result<()> {
             }
             panel.apply(Update::Playback(media::Playback::default()));
             w.render(&mut ctx, &mut panel, None, true)?;
-            std::thread::sleep(Duration::from_millis(320));
+            std::thread::sleep(Duration::from_millis(650));
             w.render(&mut ctx, &mut panel, None, true)?;
             assert_eq!(w.frame_ms, None);
         }
     }
     Ok(())
+}
+
+#[test]
+fn top_tab_is_twice_as_long_as_side_tabs() {
+    for h in [48, 61, 120] {
+        let w = 5 * h;
+        let top = Edge::Top.tab_length(w, h);
+        assert_eq!(top, 2 * Edge::Left.tab_length(w, h));
+        assert_eq!(top, 2 * Edge::Right.tab_length(w, h));
+        assert_eq!(Edge::Bottom.tab_length(w, h), h);
+    }
+    assert_eq!(Edge::Top.tab_length(90, 60), 90);
 }

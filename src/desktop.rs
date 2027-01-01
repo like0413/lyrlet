@@ -158,6 +158,10 @@ impl Desktop {
             .chain(settings::take_events())
         {
             let event = match event {
+                settings::Event::BackgroundTransparency(value) => {
+                    self.layout.background_transparency = value;
+                    continue;
+                }
                 settings::Event::LyricsSize(size) => {
                     self.layout.lyrics_style.size = size;
                     continue;

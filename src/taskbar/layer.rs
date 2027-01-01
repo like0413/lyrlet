@@ -134,6 +134,19 @@ impl Layer {
                     shade(src[x as usize], x, dy, clip, radius)
                 };
             }
+            // 用完整面板坐标计算光斑，局部更新时亮度和位置保持一致。
+            let depth = (size.cy / 12).max(3);
+            if y < depth {
+                let span = (clip.right - clip.left) as f32;
+                let vertical = 22. * (1. - y as f32 / depth as f32).powi(2);
+                for x in left..right {
+                    let u = ((x - clip.left) as f32 + 0.5) / span;
+                    let strength = glow(u, vertical);
+                    if strength > 0 {
+                        row[x as usize] = highlight(row[x as usize], strength);
+                    }
+                }
+            }
         }
 
         if let Some(offset) = offset {
@@ -222,6 +235,21 @@ fn shade_alpha(color: u32, x: i32, dy: i32, clip: Clip, radius: f32) -> u32 {
     }
 }
 
+// 上缘偏左的一小片柔光，横向和纵向均平滑衰减，保留原始透明度。
+fn glow(u: f32, vertical: f32) -> u32 {
+    let dx = (u - 0.42) / 0.34;
+    (vertical * (1. - dx * dx).max(0.).powi(2)).round() as u32
+}
+
+fn highlight(pixel: u32, strength: u32) -> u32 {
+    let alpha = pixel >> 24;
+    let channel = |shift: u32| {
+        let c = (pixel >> shift) & 255;
+        (c + (alpha.saturating_sub(c) * strength + 127) / 255) << shift
+    };
+    alpha << 24 | channel(0) | channel(8) | channel(16)
+}
+
 fn corner_coverage(x: i32, dy: i32, clip: Clip, radius: f32) -> u32 {
     if x < clip.left || x >= clip.right {
         return 0;
@@ -254,3 +282,118 @@ fn shade(color: u32, x: i32, dy: i32, clip: Clip, radius: f32) -> u32 {
 #[cfg(test)]
 #[path = "../../tests/unit/taskbar.layer.rs"]
 mod tests;
+
+// 独立的穿透窗口扩展到面板之外，保留原来的命中区域和局部更新路径。
+pub(super) struct Shadow {
+    hwnd: HWND,
+    shape: ((i32, i32), bool, u32),
+    at: Option<(i32, i32)>,
+}
+
+impl Drop for Shadow {
+    fn drop(&mut self) {
+        // SAFETY: 窗口只由创建线程持有和销毁。
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+impl Shadow {
+    pub(super) fn sync(
+        slot: &mut Option<Self>,
+        panel: HWND,
+        at: (i32, i32),
+        size: (i32, i32),
+        capsule: bool,
+        opacity: u32,
+    ) -> Result<()> {
+        let shape = (size, capsule, opacity);
+        let (w, h) = size;
+        let pad = (h / 4).max(4);
+        let (width, height) = (w + pad * 2, h + pad * 2);
+        if slot.as_ref().is_none_or(|s| s.shape != shape) {
+            let layer = Layer::new(width, height)?;
+            // SAFETY: Layer 的 DIB 为 width × height，提交后系统保留副本。
+            unsafe {
+                let pixels =
+                    std::slice::from_raw_parts_mut(layer.bits, layer.stride * layer.height);
+                let radius = h as f32 * if capsule { 0.5 } else { 0.125 };
+                let reach = pad as f32;
+                for (y, row) in pixels.chunks_exact_mut(width as usize).enumerate() {
+                    let dy = y as f32 + 0.5 - height as f32 * 0.5;
+                    let vertical = (dy.abs() - h as f32 * 0.5 + radius).max(0.);
+                    for (x, p) in row.iter_mut().enumerate() {
+                        let dx = (x as f32 + 0.5 - width as f32 * 0.5).abs();
+                        let horizontal = (dx - w as f32 * 0.5 + radius).max(0.);
+                        let d = (horizontal * horizontal + vertical * vertical).sqrt() - radius;
+                        // 面板内部保持透明；向下偏移的柔和阴影只出现在外缘。
+                        let falloff = (1. - d / reach).clamp(0., 1.);
+                        let alpha = falloff
+                            * falloff
+                            * (0.43 + 0.24 * (dy * 2. / h as f32).clamp(-1., 1.))
+                            * opacity as f32;
+                        *p = if d < 0. {
+                            0
+                        } else {
+                            (alpha.round() as u32) << 24
+                        };
+                    }
+                }
+                if slot.is_none() {
+                    let hwnd = CreateWindowExW(
+                        WS_EX_LAYERED
+                            | WS_EX_TRANSPARENT
+                            | WS_EX_TOOLWINDOW
+                            | WS_EX_NOACTIVATE
+                            | WS_EX_TOPMOST,
+                        windows::core::w!("STATIC"),
+                        None,
+                        WS_POPUP,
+                        0,
+                        0,
+                        width,
+                        height,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )?;
+                    *slot = Some(Self {
+                        hwnd,
+                        shape,
+                        at: None,
+                    });
+                }
+                let shadow = slot.as_mut().unwrap();
+                layer.submit(
+                    shadow.hwnd,
+                    SIZE {
+                        cx: width,
+                        cy: height,
+                    },
+                    None,
+                )?;
+                shadow.shape = shape;
+                shadow.at = None;
+            }
+        }
+        let shadow = slot.as_mut().unwrap();
+        if shadow.at != Some(at) {
+            // SAFETY: 紧跟面板的 Z 序，不激活，也不改变面板尺寸。
+            unsafe {
+                SetWindowPos(
+                    shadow.hwnd,
+                    Some(panel),
+                    at.0 - pad,
+                    at.1 - pad,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                )?;
+            }
+            shadow.at = Some(at);
+        }
+        Ok(())
+    }
+}

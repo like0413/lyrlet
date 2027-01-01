@@ -87,6 +87,16 @@ enum Edge {
     Bottom,
 }
 
+impl Edge {
+    fn tab_length(self, width: i32, height: i32) -> i32 {
+        match self {
+            Self::Top => (2 * height).min(width),
+            Self::Bottom => height.min(width),
+            Self::Left | Self::Right => height,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Placement {
     Dragging,
@@ -162,8 +172,6 @@ impl Window {
         self.layer = layer;
         self.height = height;
         self.scale = scale;
-        self.blur_capture = None;
-        self.blur_retry = None;
         Ok(())
     }
 
@@ -191,6 +199,9 @@ impl Window {
             } else {
                 self.child
             };
+            if std::mem::take(&mut self.progress_timer) {
+                let _ = KillTimer(Some(old), PROGRESS_TIMER);
+            }
             if self.frame_ms.take().is_some() {
                 let _ = KillTimer(Some(old), FRAME_TIMER);
             }
@@ -200,12 +211,12 @@ impl Window {
             let _ = ShowWindow(old, SW_HIDE);
             self.hwnd = next;
             if !popup {
+                self.shadow = None;
                 self.float = None;
                 self.monitor.reset_float();
                 DestroyWindow(old)?;
             }
         }
-        self.blur_capture = None;
         Ok(())
     }
 
@@ -310,6 +321,7 @@ impl Window {
         });
         self.monitor.float_at(p.x, width);
         if hidden {
+            self.shadow = None;
             self.present_tab()?;
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
@@ -318,7 +330,35 @@ impl Window {
             watch_clicks(Some(self.hwnd));
             self.defer_hide();
         }
+        if placement == Placement::Dragging && self.shadow.is_some() {
+            self.sync_shadow();
+        }
         Ok(())
+    }
+
+    pub(super) fn sync_shadow(&mut self) {
+        let Some(f) = &self.float else { return };
+        if f.hidden || f.slide.is_some() || self.shadow_opacity == 0 {
+            self.shadow = None;
+            return;
+        }
+        let size = (self.surface.snapshot().width as i32, self.height);
+        if size.0 == 0 {
+            return;
+        }
+        // 阴影创建失败不影响主面板。
+        if layer::Shadow::sync(
+            &mut self.shadow,
+            self.hwnd,
+            f.position,
+            size,
+            self.desktop_capsule,
+            self.shadow_opacity,
+        )
+        .is_err()
+        {
+            self.shadow = None;
+        }
     }
 
     pub(super) fn sync_host(
@@ -482,6 +522,7 @@ impl Window {
             .map(|s| s.sample(f.hidden).0)
             .unwrap_or(if f.hidden { 0. } else { 1. });
         watch_clicks((self.edge_auto_hide && !hidden).then_some(self.hwnd));
+        self.shadow = None;
         f.hidden = hidden;
         f.slide = (unsafe { SetTimer(Some(self.hwnd), SLIDE, 15, None) } != 0).then(|| Slide {
             start: std::time::Instant::now(),
@@ -516,6 +557,7 @@ impl Window {
                 return self.present_tab();
             }
         }
+        self.sync_shadow();
         self.present(None)
     }
 
@@ -532,10 +574,10 @@ impl Window {
         let w = self.monitor.clip().right;
         let h = self.height;
         let t = self.tab_size();
-        let length = h.min(w);
+        let length = edge.tab_length(w, h);
         let (x, y, tw, th) = match edge {
-            Edge::Left => (0, 0, t, h),
-            Edge::Right => (w - t, 0, t, h),
+            Edge::Left => (0, 0, t, length),
+            Edge::Right => (w - t, 0, t, length),
             Edge::Top => ((w - length) / 2, 0, length, t),
             Edge::Bottom => ((w - length) / 2, h - t, length, t),
         };

@@ -1,6 +1,27 @@
 use super::*;
 use crate::media::Update;
 
+fn wait_for_taskbar_buttons() {
+    let start = std::time::Instant::now();
+    loop {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "UIA 查询超时"
+        );
+        let mut msg = MSG::default();
+        unsafe {
+            if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == layout::READY {
+                    break;
+                }
+                DispatchMessageW(&msg);
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+}
+
 #[test]
 #[ignore = "需要有 Explorer 的 Windows 桌面，验证可见面板的背景样式切换"]
 fn backdrop_switch_smoke() -> Result<()> {
@@ -10,24 +31,28 @@ fn backdrop_switch_smoke() -> Result<()> {
     window
         .monitor
         .update(window.hwnd, layout::Layout::default(), true)?;
+    wait_for_taskbar_buttons();
+    window
+        .monitor
+        .update(window.hwnd, layout::Layout::default(), false)?;
     panel.apply(Update::Session(Some(1)));
-    panel.apply(Update::Track("背景模糊切换测试".into(), "Lyrlet".into()));
+    panel.apply(Update::Track("纯色背景切换测试".into(), "Lyrlet".into()));
     let mut ctx = panel_context(false);
     window.render(&mut ctx, &mut panel, None, true)?;
     unsafe { assert!(IsWindowVisible(window.hwnd).as_bool()) };
 
-    // 从可见的封面模式切换到模糊模式，验证能捕获并重新呈现。
-    panel.set_background(layout::BackgroundStyle::Blur);
-    window.render(&mut ctx, &mut panel, None, true)?;
-    assert!(window.blur_capture.is_some());
-    let frame = window.surface.snapshot();
-    let background = frame.pixels[(frame.height as usize / 2) * frame.width as usize + 10];
-    assert_eq!(background >> 24, 255);
-    unsafe { assert!(IsWindowVisible(window.hwnd).as_bool()) };
-
+    // 可见窗口切换到纯色后，背景只保留设定的透明度。
+    panel.background_transparency = 73;
     panel.set_background(layout::BackgroundStyle::Transparent);
     window.render(&mut ctx, &mut panel, None, true)?;
-    assert!(window.blur_capture.is_none());
+    let frame = window.surface.snapshot();
+    let background = frame.pixels[frame.width as usize / 2];
+    assert_eq!(background & 0xffffff, 0);
+    assert!((background >> 24).abs_diff(69) <= 1);
+    unsafe { assert!(IsWindowVisible(window.hwnd).as_bool()) };
+
+    panel.background_transparency = 100;
+    window.render(&mut ctx, &mut panel, None, true)?;
     assert!(
         window
             .surface
@@ -62,24 +87,7 @@ fn desktop_smoke() -> Result<()> {
     let mut layout = layout::Layout::default();
     layout.select("taskbar");
     window.monitor.update(window.hwnd, layout, true)?;
-    let start = std::time::Instant::now();
-    loop {
-        assert!(
-            start.elapsed() < std::time::Duration::from_secs(5),
-            "UIA 查询超时"
-        );
-        let mut msg = MSG::default();
-        unsafe {
-            if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                if msg.message == layout::READY {
-                    break;
-                }
-                DispatchMessageW(&msg);
-            } else {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-        }
-    }
+    wait_for_taskbar_buttons();
     for id in ["left", "right", "component", "auto"] {
         layout.select(id);
         window.monitor.update(window.hwnd, layout, false)?;

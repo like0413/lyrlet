@@ -49,7 +49,6 @@ pub enum BackgroundStyle {
     #[default]
     Cover,
     Transparent,
-    Blur,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -143,6 +142,7 @@ pub struct Layout {
     pub progress_top: bool,
     pub progress_gradient: bool,
     pub background: BackgroundStyle,
+    pub background_transparency: u32,
     pub desktop_capsule: bool,
     pub rotate_cover: bool,
     pub edge_auto_hide: bool,
@@ -162,6 +162,7 @@ impl Default for Layout {
             progress_top: true,
             progress_gradient: false,
             background: BackgroundStyle::default(),
+            background_transparency: 50,
             desktop_capsule: true,
             rotate_cover: true,
             edge_auto_hide: true,

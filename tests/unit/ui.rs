@@ -263,11 +263,12 @@ fn cover_has_equal_margins() {
 
 #[test]
 fn cover_keeps_light_ink_while_other_backgrounds_follow_color_mode() {
-    let render = |background, system_light| {
+    let render = |background, system_light, background_transparency| {
         let mut panel = Panel {
             height: 48.,
             width: PanelWidth::clamped(240),
             background,
+            background_transparency,
             system_light,
             ..Default::default()
         };
@@ -293,20 +294,20 @@ fn cover_keeps_light_ink_while_other_backgrounds_follow_color_mode() {
             .collect()
     };
 
-    let cover_dark = render(BackgroundStyle::Cover, false);
-    let cover_light = render(BackgroundStyle::Cover, true);
+    let cover_dark = render(BackgroundStyle::Cover, false, 50);
+    let cover_light = render(BackgroundStyle::Cover, true, 50);
     assert_eq!(cover_dark, cover_light);
     assert!(cover_dark.iter().all(|p| p >> 24 == 255));
 
-    let blur_dark = render(BackgroundStyle::Blur, false);
-    let blur_light = render(BackgroundStyle::Blur, true);
-    assert_ne!(blur_dark, blur_light);
-    assert!(blur_dark.iter().any(|p| p >> 24 > 0 && p >> 24 < 255));
-    assert_eq!(ink(&blur_dark, 0).into_iter().max(), Some(255));
+    let solid_dark = render(BackgroundStyle::Transparent, false, 50);
+    let solid_light = render(BackgroundStyle::Transparent, true, 50);
+    assert_ne!(solid_dark, solid_light);
+    assert!(solid_dark.iter().any(|p| p >> 24 > 0 && p >> 24 < 255));
+    assert_eq!(ink(&solid_dark, 0).into_iter().max(), Some(255));
 
     // 透明背景在深色系统使用浅色字，在浅色系统使用深色字。
-    let transparent_dark = render(BackgroundStyle::Transparent, false);
-    let transparent_light = render(BackgroundStyle::Transparent, true);
+    let transparent_dark = render(BackgroundStyle::Transparent, false, 100);
+    let transparent_light = render(BackgroundStyle::Transparent, true, 100);
     assert_ne!(transparent_dark, transparent_light);
     for pixels in [&transparent_dark, &transparent_light] {
         assert!(
@@ -331,6 +332,7 @@ fn transparent_scrolling_title_keeps_theme_ink_and_alpha() {
             height: 48.,
             width: PanelWidth::clamped(190),
             background: BackgroundStyle::Transparent,
+            background_transparency: 100,
             system_light,
             ..Default::default()
         };
@@ -378,6 +380,7 @@ fn transparent_volume_indicator_uses_theme_ink() {
             height: 48.,
             width: PanelWidth::clamped(240),
             background: BackgroundStyle::Transparent,
+            background_transparency: 100,
             system_light,
             ..Default::default()
         };
@@ -426,6 +429,7 @@ fn resizing_reflows_title_controls_and_progress_at_fractional_dpi() {
     let mut ctx = Context::new(Theme::dark());
     let mut surface = Surface::new(48., 1.25).unwrap();
     for width in [190, 480, 247, 479, 240] {
+        panel.controls = controls::Motion::default();
         panel.width = PanelWidth::clamped(width);
         surface.render(&mut ctx, &mut panel, false);
         let pixels = panel.width.pixels(1.25) as u32;
@@ -533,7 +537,7 @@ fn long_title_scrolls_inside_its_row_and_pauses() {
     let start = Instant::now();
     let mut draw = |panel: &mut Panel, ms| {
         panel.advance(start + Duration::from_millis(ms));
-        target.render(&mut ctx, panel, false);
+        target.render_at(&mut ctx, panel, false, start + Duration::from_millis(ms));
         target.snapshot().pixels.clone()
     };
     panel.apply(Update::Track(
@@ -569,10 +573,13 @@ fn long_title_scrolls_inside_its_row_and_pauses() {
     }
     panel.playback.playing = false;
     draw(&mut panel, 3200);
+    assert_eq!(panel.next_frame_ms(), Some(16));
+    draw(&mut panel, 3400);
     assert_eq!(panel.next_frame_ms(), None);
     panel.scroll_tick(start + Duration::from_millis(3300));
     assert_eq!(panel.marquee.pixels, 1);
     panel.playback.playing = true;
+    draw(&mut panel, 9700);
     assert_eq!(moving, draw(&mut panel, 10000));
     panel.apply(art(150));
     assert!(panel.scroll_bounds().is_none());
@@ -707,6 +714,16 @@ fn panel_layout_and_controls() {
         target.snapshot().pixels[30 * 300 + 216] & 0xffffff,
         0x776b5f
     );
+    let corner = 15 * 300 + 216;
+    assert_ne!(target.snapshot().pixels[corner] & 0xffffff, 0x776b5f);
+    panel.capsule = true;
+    ctx.frame(&mut target, &mut panel);
+    assert_eq!(target.snapshot().pixels[corner] & 0xffffff, 0x776b5f);
+    assert_ne!(
+        target.snapshot().pixels[30 * 300 + 216] & 0xffffff,
+        0x776b5f
+    );
+    panel.capsule = false;
     for (x, action) in [
         (153., Some(Action::Previous)),
         (185., Some(Action::Toggle)),
@@ -842,7 +859,7 @@ fn tall_panel_keeps_text_inside_bounds() {
 }
 
 #[test]
-fn only_sparse_playback_advances_between_samples() {
+fn smooth_progress_stops_when_pushes_expire() {
     let mut panel = Panel::default();
     let now = Instant::now();
     let mut state = Playback::playing_for_test();
@@ -853,11 +870,17 @@ fn only_sparse_playback_advances_between_samples() {
     };
     panel.apply(Update::Playback(state));
     panel.apply(Update::Progress(sample));
+    assert!(panel.advance_progress(now + Duration::from_millis(500)));
+    assert_eq!(panel.progress, 0.15);
+    assert_eq!(panel.next_frame_ms(), None);
     let next = now + Duration::from_secs(2);
-    assert!(!panel.advance_progress(next));
+    assert!(panel.advance_progress(next));
+    assert!(!panel.needs_progress_tick(now + Duration::from_secs(4)));
     state.extrapolate = true;
     state.rate_milli = 1500;
     panel.apply(Update::Playback(state));
+    panel.apply(Update::Track("test".into(), String::new()));
+    panel.apply(Update::Progress(sample));
     assert!(panel.advance_progress(next));
     assert_eq!(panel.progress, 0.4);
     sample.position_ms = 500.;
@@ -895,13 +918,14 @@ fn capsule_rounds_art_and_draws_clockwise_progress_without_changing_preferences(
             let frame = surface.snapshot();
             frame.pixels[i * frame.width as usize + i] & 255
         };
-        assert!(corner(&surface) < 20, "scale {scale}");
-        assert!(surface.lyrics_style.single && !panel.lyrics_style.single);
+        // 角落可能经过半透明的未播放底轨。
+        assert!(corner(&surface) <= 42, "scale {scale}");
+        assert!(!surface.lyrics_style.single && !panel.lyrics_style.single);
         let original = surface.snapshot().pixels.clone();
         panel.progress = 0.25;
         let [left, top, right, bottom] = surface.progress(&panel).unwrap();
         let h = surface.snapshot().height;
-        assert!(left >= h / 2 && top < h / 4 && right <= h && bottom <= h.div_ceil(2));
+        assert!(left < h / 2 && top < h / 4 && right <= h && bottom > h / 2);
         assert!(surface.progress(&panel).is_none());
         panel.progress = 1.;
         let [left, _, right, bottom] = surface.progress(&panel).unwrap();
@@ -988,13 +1012,222 @@ fn disc_rotates_only_the_cover_and_resumes_from_pause() {
     }
     panel.apply(Update::Playback(Playback::default()));
     surface.render_at(&mut ctx, &mut panel, false, now + Duration::from_secs(6));
+    assert_eq!(panel.next_frame_ms(), Some(16));
+    surface.render_at(
+        &mut ctx,
+        &mut panel,
+        false,
+        now + Duration::from_millis(6250),
+    );
+    assert_eq!(panel.next_frame_ms(), Some(30));
+    surface.render_at(
+        &mut ctx,
+        &mut panel,
+        true,
+        now + Duration::from_millis(6600),
+    );
+    let stopped = surface.snapshot().pixels.clone();
+    let cover = |pixels: &[u32]| {
+        pixels
+            .chunks_exact(w)
+            .flat_map(|r| r[..60].iter().copied())
+            .collect::<Vec<_>>()
+    };
+    assert_ne!(cover(&stopped), cover(&quarter));
     assert_eq!(panel.next_frame_ms(), None);
     panel.apply(Update::Playback(Playback::playing_for_test()));
     surface.render_at(&mut ctx, &mut panel, false, now + Duration::from_secs(9));
-    assert_eq!(surface.snapshot().pixels, quarter);
-    surface.render_at(&mut ctx, &mut panel, true, now + Duration::from_secs(24));
-    assert_eq!(surface.snapshot().pixels, start);
+    assert!(cover(&surface.snapshot().pixels) == cover(&stopped));
+    surface.render_at(
+        &mut ctx,
+        &mut panel,
+        false,
+        now + Duration::from_millis(23700),
+    );
+    assert!(cover(&surface.snapshot().pixels) == cover(&start));
     panel.capsule = false;
     surface.render_at(&mut ctx, &mut panel, false, now + Duration::from_secs(25));
     assert_eq!(panel.next_frame_ms(), None);
+}
+
+#[test]
+fn background_transparency_uses_neutral_colors_and_preserves_foreground() {
+    for light in [false, true] {
+        let mut panel = Panel {
+            height: 48.,
+            background: BackgroundStyle::Transparent,
+            system_light: light,
+            ..Default::default()
+        };
+        let mut ctx = Context::new(Theme::dark());
+        let mut surface = Surface::new(48., 1.).unwrap();
+        panel.apply(Update::Art(crate::cover::Cover {
+            foreground: RgbaImage::from_pixel(68, 68, Rgba([255, 0, 130, 255])),
+            background: RgbaImage::from_pixel(480, 96, Rgba([0, 55, 255, 255])),
+            theme: Some(0xff0080),
+        }));
+        for capsule in [false, true] {
+            panel.capsule = capsule;
+            for value in 0..=100 {
+                panel.background_transparency = value;
+                surface.render(&mut ctx, &mut panel, false);
+                let frame = surface.snapshot();
+                let alpha = ((100 - value) * 255 + 50) / 100;
+                for &pixel in &frame.pixels[48..frame.width as usize - 30] {
+                    let a = pixel >> 24;
+                    assert!(a.abs_diff(alpha) <= 1, "value={value}, pixel={pixel:x}");
+                    assert_eq!(pixel & 0xffffff, if light { a * 0x010101 } else { 0 });
+                }
+                assert_eq!(frame.pixels[24 * frame.width as usize + 24], 0xffff0082);
+            }
+        }
+    }
+}
+
+#[test]
+fn art_fades_from_last_visible_cover_for_both_shapes() {
+    for capsule in [false, true] {
+        let mut panel = Panel {
+            height: 48.,
+            capsule,
+            background: BackgroundStyle::Transparent,
+            ..Default::default()
+        };
+        let mut ctx = Context::new(Theme::dark());
+        let mut surface = Surface::new(48., 1.25).unwrap();
+        panel.apply(Update::Playback(Playback::playing_for_test()));
+        panel.apply(art(40));
+        surface.render(&mut ctx, &mut panel, false);
+        panel.apply(art(220));
+        let start = panel.fade.as_ref().unwrap().start;
+        for (step, expected) in [(0, 40), (1, 130), (2, 220)] {
+            let now = start + FADE * step / 2;
+            panel.advance(now);
+            surface.render_at(&mut ctx, &mut panel, false, now);
+            let f = surface.snapshot();
+            let c = f.pixels[(30 * f.width + 30) as usize] & 255;
+            assert!(c.abs_diff(expected) <= 2, "{c} {expected}");
+        }
+    }
+}
+
+#[test]
+fn playback_morph_settles() {
+    let mut m = controls::Motion::default();
+    let start = Instant::now();
+    let t = |ms| start + Duration::from_millis(ms);
+    assert_eq!(m.playback(false, start), 0.);
+    assert_eq!(m.playback(true, start), 0.);
+    assert!((m.playback(true, t(90)) - 0.5).abs() < 0.01);
+    assert_eq!(m.playback(true, t(210)), 1.);
+    assert!(!m.active());
+}
+
+#[test]
+#[ignore = "本地测量复用动画帧推进进度的成本"]
+fn animated_progress_cost() {
+    for capsule in [false, true] {
+        let mut panel = Panel {
+            height: 48.,
+            capsule,
+            ..Default::default()
+        };
+        panel.apply(Update::Playback(Playback::playing_for_test()));
+        let mut ctx = Context::new(Theme::dark());
+        let mut surface = Surface::new(48., 2.5).unwrap();
+        surface.render(&mut ctx, &mut panel, false);
+        let start = Instant::now();
+        let mut changes = 0;
+        for second in 0..180 {
+            let at = start + Duration::from_secs(second);
+            panel.apply(Update::Progress(crate::media::Timeline {
+                position_ms: second as f64 * 1000.,
+                duration_ms: 180000,
+                sampled_at: at,
+            }));
+            for frame in 0..30 {
+                panel.advance_progress(at + Duration::from_millis(frame * 33));
+                if std::hint::black_box(surface.progress(&panel)).is_some() {
+                    changes += 1;
+                }
+            }
+        }
+        let elapsed = start.elapsed();
+        assert_eq!(panel.next_frame_ms(), None);
+        println!("capsule={capsule}, 5400 samples, {changes} changed, {elapsed:?}");
+    }
+}
+
+#[test]
+fn pause_and_hover_share_center_at_fractional_dpi() {
+    for scale in [1., 1.25, 1.5, 1.625, 1.75, 2., 2.5] {
+        let mut panel = Panel {
+            height: 48.,
+            capsule: true,
+            ..Default::default()
+        };
+        panel.apply(art(0));
+        panel.apply(Update::Playback(Playback::playing_for_test()));
+        let mut ctx = Context::new(Theme::dark());
+        let mut surface = Surface::new(48., scale).unwrap();
+        surface.render(&mut ctx, &mut panel, false);
+        let center = panel.buttons_left() + BUTTON * 1.5;
+        ctx.input.pointer = Some((center, 24.));
+        surface.render(&mut ctx, &mut panel, false);
+        let f = surface.snapshot();
+        let bounds = |low| {
+            let mut x0 = f.width;
+            let mut y0 = f.height;
+            let mut x1 = 0;
+            let mut y1 = 0;
+            for y in 0..f.height {
+                for x in
+                    ((center - 16.) * scale).round() as u32..((center + 16.) * scale).round() as u32
+                {
+                    if f.pixels[(y * f.width + x) as usize] & 255 > low {
+                        x0 = x0.min(x);
+                        x1 = x1.max(x);
+                        y0 = y0.min(y);
+                        y1 = y1.max(y);
+                    }
+                }
+            }
+            assert!(x1 > x0 && y1 > y0);
+            (x0 + x1, y0 + y1)
+        };
+        let icon = bounds(150);
+        let hover = bounds(12);
+        assert!(
+            icon.0.abs_diff(hover.0) <= 1 && icon.1.abs_diff(hover.1) <= 1,
+            "scale={scale}, {icon:?} {hover:?}"
+        );
+    }
+}
+
+#[test]
+fn uneven_samples_are_smoothed_without_masking_seeks() {
+    let mut p = Panel::default();
+    p.apply(Update::Playback(Playback::playing_for_test()));
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let sample = |ms, position_ms| {
+        Update::Progress(crate::media::Timeline {
+            position_ms,
+            duration_ms: 100000,
+            sampled_at: at(ms),
+        })
+    };
+    p.apply(sample(0, 10000.));
+    for (t, position) in [(850, 11000.), (2150, 12000.), (2990, 13000.)] {
+        p.advance_progress(at(t));
+        let before = p.progress;
+        p.apply(sample(t, position));
+        assert!((p.progress - before).abs() < 1e-8);
+        p.advance_progress(at(t + 50));
+        assert!((0.00045..0.00055).contains(&(p.progress - before)));
+    }
+    p.apply(sample(3100, 2500.));
+    assert_eq!(p.progress, 0.025);
+    p.apply(Update::Playback(Playback::default()));
+    assert!(!p.needs_progress_tick(at(3200)));
 }

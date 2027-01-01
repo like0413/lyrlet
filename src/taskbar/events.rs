@@ -87,6 +87,7 @@ pub(super) fn pump(
     panel.progress_top = desktop.layout.progress_top;
     panel.progress_gradient = desktop.layout.progress_gradient;
     panel.rotate_cover = desktop.layout.rotate_cover;
+    panel.background_transparency = desktop.layout.background_transparency;
     panel.lyrics_style = desktop.layout.lyrics_style;
     panel.background = desktop.layout.background;
     panel.system_light = desktop.layout.color_mode.light(system_light_theme());
@@ -298,6 +299,7 @@ pub(super) fn pump(
                     panel.progress_top = desktop.layout.progress_top;
                     panel.progress_gradient = desktop.layout.progress_gradient;
                     panel.rotate_cover = desktop.layout.rotate_cover;
+                    panel.background_transparency = desktop.layout.background_transparency;
                     panel.lyrics_style = desktop.layout.lyrics_style;
                     panel.set_background(desktop.layout.background);
                     if previous_light != panel.light_theme() {
@@ -385,7 +387,12 @@ pub(super) fn pump(
                 dirty |= window_op!(w.monitor.update(w.hwnd, desktop.layout, refresh));
             }
         }
-        if dirty && desktop.enabled && window.is_some() {
+        let progress_tick = msg.message == WM_TIMER
+            && msg.wParam.0 == PROGRESS_TIMER
+            && window
+                .as_ref()
+                .is_some_and(|w| w.hwnd == msg.hwnd && w.progress_timer);
+        if (dirty || progress_changed || progress_tick) && desktop.enabled && window.is_some() {
             progress_changed |= panel.advance_progress(std::time::Instant::now());
         }
         if progress_changed
@@ -396,7 +403,8 @@ pub(super) fn pump(
             if w.surface.gradient_changed(&panel) {
                 dirty = true;
                 region = None;
-            } else {
+            } else if !dirty || !panel.rotating_cover() {
+                // 有旋转帧时，圆环和封面交给同一次窗口提交。
                 window_op!(w.progress(&panel));
             }
         }
@@ -411,6 +419,15 @@ pub(super) fn pump(
             if msg.message == WM_LBUTTONUP {
                 pointer.pressed_session = None;
             }
+        }
+        if (dirty
+            || progress_changed
+            || progress_tick
+            || (msg.message == WM_TIMER && msg.wParam.0 == floating::HIDE)
+            || msg.message == WM_INPUT)
+            && let Some(w) = &mut window
+        {
+            window_op!(w.sync_progress_timer(&panel));
         }
         // SAFETY: msg 是可写的本地结构，接收窗口消息与线程通知。
         match unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 {
