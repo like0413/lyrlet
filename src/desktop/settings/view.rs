@@ -18,6 +18,7 @@ pub(super) struct Settings {
     pub model: Model,
     pub logo: Bitmap,
     pub page: Page,
+    pub changelog: Option<usize>,
 }
 
 pub(super) fn theme(mode: ColorMode) -> Theme {
@@ -112,7 +113,7 @@ fn choice(
 
 impl App for Settings {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        if ui.key_pressed(Key::Escape) {
+        if ui.key_pressed(Key::Escape) && self.changelog.take().is_none() {
             ui.quit();
         }
         ui.column().fill().children(|ui| {
@@ -137,6 +138,12 @@ impl App for Settings {
                         ui.quit();
                     }
                 });
+            if let Some(version) = &mut self.changelog {
+                if changelog(ui, version) {
+                    self.changelog = None;
+                }
+                return;
+            }
             ui.column().fill().pt(6).gap(5).children(|ui| {
                 ui.row().w_fill().justify_center().pb(13).children(|ui| {
                     ui.tabs(
@@ -164,7 +171,7 @@ impl App for Settings {
 }
 
 impl Settings {
-    fn content(&self, ui: &mut Ui<'_>) {
+    fn content(&mut self, ui: &mut Ui<'_>) {
         let m = &self.model;
         let l = m.layout;
         match self.page {
@@ -384,7 +391,7 @@ impl Settings {
                                 menu("github");
                             }
                         });
-                        ui.row().pt(12).children(|ui| {
+                        ui.row().pt(12).gap(10).items_center().children(|ui| {
                             if ui
                                 .button(&m.update.0)
                                 .outline()
@@ -393,9 +400,86 @@ impl Settings {
                             {
                                 menu("update");
                             }
+                            if ui.button("更新日志").ghost().clicked() {
+                                self.changelog = Some(0);
+                            }
                         });
                     });
             }
         }
     }
+}
+
+fn changelog(ui: &mut Ui<'_>, selected: &mut usize) -> bool {
+    // 与发布脚本共用版本标题，只在首次打开时拆分并清理 Markdown。
+    static RELEASES: std::sync::LazyLock<Vec<(String, String)>> = std::sync::LazyLock::new(|| {
+        include_str!("../../../CHANGELOG.md")
+            .split("\n## [")
+            .skip(1)
+            .filter_map(|entry| {
+                let (header, body) = entry.split_once('\n')?;
+                let version = header.split_once(']')?.0;
+                let body = body.trim();
+                if body.is_empty() {
+                    return None;
+                }
+                let title = if version == "未发布" {
+                    version.to_owned()
+                } else {
+                    format!("v{version}")
+                };
+                Some((title, body.replace("**", "").replace('`', "")))
+            })
+            .collect()
+    });
+    static VERSIONS: std::sync::LazyLock<Vec<(usize, &str)>> = std::sync::LazyLock::new(|| {
+        RELEASES
+            .iter()
+            .enumerate()
+            .map(|(i, (title, _))| (i, title.as_str()))
+            .collect()
+    });
+    let mut back = false;
+    ui.row()
+        .w_fill()
+        .px(18)
+        .py(8)
+        .items_center()
+        .gap(8)
+        .children(|ui| {
+            back = ui.button("返回").ghost().aria_label("返回关于").clicked();
+            ui.text("更新日志").font_semibold();
+            ui.spacer();
+            ui.select(selected, &VERSIONS).w(126).aria_label("版本");
+        });
+    ui.key(("changelog", *selected), |ui| {
+        ui.scroll().fill().px(18).pb(18).children(|ui| {
+            ui.column()
+                .w_fill()
+                .bg_surface()
+                .rounded_lg()
+                .p(16)
+                .gap(12)
+                .children(|ui| {
+                    for line in RELEASES[*selected]
+                        .1
+                        .lines()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if let Some(title) = line.strip_prefix("### ") {
+                            ui.text(title).font_semibold();
+                        } else if let Some(text) = line.strip_prefix("- ") {
+                            ui.row().w_fill().items_start().gap(8).children(|ui| {
+                                ui.text("•").muted().line_height(22);
+                                ui.text(text).w_fill().line_height(22);
+                            });
+                        } else {
+                            ui.text(line).w_fill().line_height(22);
+                        }
+                    }
+                });
+        });
+    });
+    back
 }

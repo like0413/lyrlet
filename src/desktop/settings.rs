@@ -313,7 +313,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                                 return;
                             }
                             input.pointer = Some((pt.x as f32 / w.scale, pt.y as f32 / w.scale));
-                            input.scroll -= (wp.0 >> 16) as i16 as f32 * 55. / WHEEL_DELTA as f32;
+                            // CPUI 仅对整格滚轮做缓动，精细滚动直接跟随输入。
+                            let delta = (wp.0 >> 16) as i16;
+                            input.scroll_notches |= delta % WHEEL_DELTA as i16 == 0;
+                            input.scroll_at.get_or_insert_with(std::time::Instant::now);
+                            input.scroll -= delta as f32 * 55. / WHEEL_DELTA as f32;
                         }
                         WM_KEYDOWN => {
                             let key = match VIRTUAL_KEY(wp.0 as u16) {
@@ -441,6 +445,7 @@ pub(super) fn show(desktop: &Desktop) -> Result<()> {
             app: view::Settings {
                 model: Model::read(desktop),
                 page: view::Page::Panel,
+                changelog: None,
                 logo,
             },
             scale,

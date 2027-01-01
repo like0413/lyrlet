@@ -100,6 +100,17 @@ fn settings_window_smoke() -> Result<()> {
         take_events().last(),
         Some(Event::BackgroundTransparency(1..=99))
     ));
+    // 采样面板左侧的文字列，避开滚动条和鼠标悬停效果。
+    let text_column = || {
+        WINDOW.with_borrow(|s| {
+            let w = s.as_ref().unwrap();
+            let frame = w.renderer.snapshot();
+            let x = (40. * w.scale) as usize;
+            (120..500)
+                .map(|y| frame.pixels[(y as f32 * w.scale) as usize * frame.width as usize + x])
+                .collect::<Vec<_>>()
+        })
+    };
     let wheel = |delta: i16| unsafe {
         let mut pt = POINT { x: 100, y: 300 };
         let _ = ClientToScreen(hwnd, &mut pt);
@@ -109,9 +120,18 @@ fn settings_window_smoke() -> Result<()> {
             Some(WPARAM((delta as u16 as usize) << 16)),
             Some(LPARAM((pt.x as u16 as isize) | ((pt.y as isize) << 16))),
         );
-        paint();
+        // 测试没有运行消息循环，手动推进滚轮缓动帧后再点击目标控件。
+        let mut frames = Vec::new();
+        for _ in 0..12 {
+            std::thread::sleep(std::time::Duration::from_millis(16));
+            SendMessageW(hwnd, WM_TIMER, Some(WPARAM(1)), None);
+            paint();
+            frames.push(text_column());
+        }
+        frames.dedup();
+        frames.len()
     };
-    wheel(-240);
+    assert!(wheel(-240) >= 3, "滚轮应产生连续的中间帧");
     preview("blur-scroll");
     click(321., 627.);
     assert!(
@@ -283,6 +303,31 @@ fn settings_window_smoke() -> Result<()> {
     ));
     click(306., 64.);
     preview("about");
+    click(238., 333.);
+    assert_eq!(
+        WINDOW.with_borrow(|s| s.as_ref().unwrap().app.changelog),
+        Some(0)
+    );
+    preview("changelog");
+    wheel(-240);
+    click(332., 65.);
+    click(280., 144.);
+    assert_eq!(
+        WINDOW.with_borrow(|s| s.as_ref().unwrap().app.changelog),
+        Some(1)
+    );
+    preview("history");
+    click(46., 65.);
+    assert_eq!(
+        WINDOW.with_borrow(|s| s.as_ref().unwrap().app.changelog),
+        None
+    );
+    click(238., 333.);
+    key(WM_KEYDOWN, VK_ESCAPE.0 as usize);
+    assert_eq!(
+        WINDOW.with_borrow(|s| s.as_ref().unwrap().app.changelog),
+        None
+    );
     click(243., 277.);
     assert!(matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="github"));
     click(74., 64.);
