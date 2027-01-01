@@ -209,7 +209,7 @@ impl Settings {
                 if !l.progress_gradient {
                     choice(
                         ui,
-                        "线条位置",
+                        "进度条位置",
                         if l.progress_top {
                             "progress-top"
                         } else {
@@ -223,24 +223,26 @@ impl Settings {
                     Position::Auto => "auto",
                     Position::Left => "left",
                     Position::Right => "right",
-                    Position::Custom(_) => "custom",
                 };
-                let positions = [
-                    ("auto", "自动"),
-                    ("left", "居左"),
-                    ("right", "居右"),
-                    ("custom", "自定义"),
-                ];
                 choice(
                     ui,
                     "面板位置",
                     position,
-                    if matches!(l.position, Position::Custom(_)) {
-                        &positions
-                    } else {
-                        &positions[..3]
-                    },
+                    &[("auto", "自动"), ("left", "居左"), ("right", "居右")],
                 );
+                setting(ui, "水平偏移（px）", |ui| {
+                    let mut offset = l.taskbar_offset;
+                    if ui
+                        .number_input(&mut offset, super::Layout::OFFSET_RANGE)
+                        .step(1)
+                        .steppers_around()
+                        .w(72)
+                        .aria_label("任务栏水平偏移")
+                        .changed()
+                    {
+                        emit(Event::TaskbarOffset(offset));
+                    }
+                });
                 choice(
                     ui,
                     "遮挡策略",
@@ -252,22 +254,36 @@ impl Settings {
                     &[("component", "面板优先"), ("taskbar", "任务栏优先")],
                 );
                 section(ui, "桌面悬浮");
-                if l.floating.is_some() {
-                    choice(
-                        ui,
-                        "样式",
-                        if l.desktop_capsule {
-                            "desktop-capsule"
-                        } else {
-                            "desktop-default"
-                        },
-                        &[("desktop-default", "默认"), ("desktop-capsule", "胶囊")],
-                    );
-                }
+                choice(
+                    ui,
+                    "样式",
+                    if l.desktop_capsule {
+                        "desktop-capsule"
+                    } else {
+                        "desktop-default"
+                    },
+                    &[("desktop-default", "默认"), ("desktop-capsule", "胶囊")],
+                );
                 if l.desktop_capsule {
                     toggle(ui, "胶囊封面旋转", l.rotate_cover, "rotate-cover");
                 }
                 toggle(ui, "贴边自动隐藏", l.edge_auto_hide, "edge-auto-hide");
+                setting(ui, "贴边露出宽度", |ui| {
+                    let mut width = l.tab_width;
+                    if ui
+                        .number_input(&mut width, super::Layout::TAB_WIDTH_RANGE)
+                        .step(1)
+                        .steppers_around()
+                        .w(60)
+                        .aria_label("贴边露出宽度")
+                        .changed()
+                    {
+                        emit(Event::TabWidth(width));
+                    }
+                });
+                toggle(ui, "暂停时收缩为封面", l.pause_shrink, "pause-shrink");
+                toggle(ui, "鼠标穿透", l.click_through, "click-through");
+                toggle(ui, "全屏时隐藏", l.hide_fullscreen, "hide-fullscreen");
             }
             Page::General => {
                 choice(

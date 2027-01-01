@@ -93,6 +93,8 @@ struct Window {
     float: Option<floating::Float>,
     desktop_capsule: bool,
     edge_auto_hide: bool,
+    tab_width: u32,
+    behavior: floating::Behavior,
     surface: Surface,
     layer: layer::Layer,
     shadow: Option<layer::Shadow>,
@@ -162,7 +164,9 @@ impl Window {
                 grab: POINT::default(),
                 float: None,
                 desktop_capsule: false,
+                behavior: floating::Behavior::default(),
                 edge_auto_hide: layout::Layout::default().edge_auto_hide,
+                tab_width: layout::Layout::default().tab_width,
                 surface,
                 layer,
                 shadow: None,
@@ -190,11 +194,18 @@ impl Window {
         region: Option<cpui::Rect>,
         enabled: bool,
     ) -> Result<()> {
-        if self.collapsed() {
+        if self.collapsed() || self.behavior.hidden {
             return Ok(());
         }
         let capsule = self.desktop_capsule && self.float.is_some();
-        let shape_changed = panel.capsule != capsule;
+        let cover_only = self.behavior.compact && self.behavior.folded == 1.;
+        let shape_changed = panel.capsule != capsule || panel.cover_only != cover_only;
+        panel.cover_only = cover_only;
+        panel.height = if cover_only {
+            self.height as f32 / self.scale
+        } else {
+            self.logical_height
+        };
         panel.capsule = capsule;
         panel.resizing = !panel.moving && self.drag.is_some_and(|d| !d.moving());
         panel.advance(std::time::Instant::now());
@@ -236,7 +247,7 @@ impl Window {
                 (r.x + r.w) * self.scale <= clip.left as f32
                     || r.x * self.scale >= clip.right as f32
             });
-        let frame_ms = if visible && !hidden_title {
+        let frame_ms = if visible && !hidden_title && !self.behavior.compact {
             panel.next_frame_ms()
         } else {
             None
@@ -289,11 +300,16 @@ impl Window {
             self.surface.snapshot(),
             layout::Clip {
                 capsule: self.desktop_capsule && self.float.is_some(),
+                right: self.visible_width(),
                 ..self.monitor.clip()
             },
             dirty,
             self.surface.is_transparent(),
-            self.slide_offset(),
+            if self.behavior.folded > 0. {
+                Some(layer::Transition::Fold(self.fold_offset()))
+            } else {
+                self.slide_offset().map(layer::Transition::Edge)
+            },
         )?;
         Ok(())
     }
@@ -302,6 +318,8 @@ impl Window {
         // 已有足够快的歌词或旋转帧时不重复唤醒。独立计时器只提交进度差异。
         let needed = self.frame_ms.is_none_or(|ms| ms > 60)
             && !self.collapsed()
+            && !self.behavior.hidden
+            && !self.behavior.compact
             && self.monitor.visible()
             && panel.needs_progress_tick(std::time::Instant::now());
         if needed != self.progress_timer {
@@ -321,6 +339,8 @@ impl Window {
 
     fn progress(&mut self, panel: &Panel) -> Result<()> {
         if !self.collapsed()
+            && !self.behavior.hidden
+            && !self.behavior.compact
             && self.monitor.visible()
             && panel.session.is_some()
             && let Some([left, top, right, bottom]) = self.surface.progress(panel)
@@ -438,7 +458,7 @@ impl Window {
             ctx.input.pointer = None;
             panel.moving = drag.moving();
             self.grab = POINT {
-                x,
+                x: x + self.fold_offset(),
                 y: (msg.lParam.0 >> 16) as i16 as i32,
             };
             self.drag = Some(drag);

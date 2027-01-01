@@ -7,6 +7,7 @@ pub const NAME: &str = env!("LYRLET_NAME");
 const TRAY_ICON: &[u8] = include_bytes!(concat!("../assets/", env!("LYRLET_TRAY")));
 
 mod settings;
+pub(crate) use settings::sync_taskbar_offset;
 mod startup;
 
 // CPUI 的托盘使用原生 HMENU。Windows 11 需要进程先允许菜单跟随应用主题。
@@ -123,6 +124,8 @@ impl Desktop {
 
     pub fn commit_drag(&mut self, layout: Layout) {
         if layout == self.layout {
+            // 拖回原位时也要撤销最后一帧的偏移预览。
+            settings::sync_taskbar_offset(layout.taskbar_offset);
             return;
         }
         self.layout = layout;
@@ -178,6 +181,14 @@ impl Desktop {
                 }
                 settings::Event::Mouse(gesture, action) => {
                     self.layout.mouse[gesture as usize] = action;
+                    continue;
+                }
+                settings::Event::TaskbarOffset(offset) => {
+                    self.layout.taskbar_offset = offset;
+                    continue;
+                }
+                settings::Event::TabWidth(width) => {
+                    self.layout.tab_width = width;
                     continue;
                 }
                 settings::Event::LyricsSize(size) => {

@@ -1,5 +1,5 @@
 //! 胶囊封面独立合成，旋转时始终采样原图，避免逐帧旋转导致的模糊。
-use super::{COVER_SIZE, Panel, Rect, Snapshot, cover_left, lyrics};
+use super::{COVER_SIZE, Panel, Rect, Snapshot, lyrics};
 use std::time::Instant;
 
 #[derive(Default)]
@@ -14,7 +14,11 @@ pub(super) struct Disc {
 impl Panel {
     pub(super) fn cover_bounds(&self) -> Rect {
         Rect::new(
-            cover_left(self.height),
+            if self.cover_only {
+                (self.height - COVER_SIZE) * 0.5
+            } else {
+                crate::layout::cover_left(self.height)
+            },
             (self.height - COVER_SIZE) * 0.5,
             COVER_SIZE,
             COVER_SIZE,

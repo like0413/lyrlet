@@ -12,19 +12,14 @@ struct PointerState {
     pressed_session: Option<u64>,
     auxiliary: Option<(Gesture, u64)>,
     cover: Option<Press>,
-    pending: Option<Press>,
-    last_immediate: Option<Press>,
     accept_volume: bool,
     slider: Slider,
 }
-
-const CLICK_TIMER: usize = 6;
 
 #[derive(Clone, Copy)]
 struct Press {
     session: u64,
     point: POINT,
-    time: u32,
 }
 
 impl Press {
@@ -32,17 +27,6 @@ impl Press {
         unsafe {
             self.point.x.abs_diff(point.x) >= GetSystemMetrics(SM_CXDRAG).max(1) as u32
                 || self.point.y.abs_diff(point.y) >= GetSystemMetrics(SM_CYDRAG).max(1) as u32
-        }
-    }
-
-    fn pairs(self, next: Self) -> bool {
-        unsafe {
-            self.session == next.session
-                && next.time.wrapping_sub(self.time) <= GetDoubleClickTime()
-                && self.point.x.abs_diff(next.point.x) * 2
-                    <= GetSystemMetrics(SM_CXDOUBLECLK) as u32
-                && self.point.y.abs_diff(next.point.y) * 2
-                    <= GetSystemMetrics(SM_CYDOUBLECLK) as u32
         }
     }
 }
@@ -93,56 +77,6 @@ impl PointerState {
         };
         tx.send(event)?;
         Ok(())
-    }
-
-    fn cancel_click(&mut self, hwnd: HWND) -> Option<Press> {
-        self.last_immediate = None;
-        let press = self.pending.take()?;
-        unsafe {
-            let _ = KillTimer(Some(hwnd), CLICK_TIMER);
-        }
-        Some(press)
-    }
-
-    // 双击未绑定时，首次松开立即执行，配对的第二次松开不重复触发开关。
-    fn accept_immediate(&mut self, press: Press) -> bool {
-        if self
-            .last_immediate
-            .take()
-            .is_some_and(|first| first.pairs(press))
-        {
-            return false;
-        }
-        self.last_immediate = Some(press);
-        true
-    }
-
-    fn click(
-        &mut self,
-        hwnd: HWND,
-        press: Press,
-        desktop: &Desktop,
-        tx: &Sender<Event>,
-    ) -> Result<()> {
-        if desktop.layout.mouse[Gesture::Double as usize] == MouseAction::None {
-            if self.accept_immediate(press) {
-                self.perform(Gesture::Click, press.session, desktop, tx)?;
-            }
-            return Ok(());
-        }
-        if let Some(first) = self.cancel_click(hwnd) {
-            if first.pairs(press) {
-                return self.perform(Gesture::Double, press.session, desktop, tx);
-            }
-            if first.session == press.session {
-                self.perform(Gesture::Click, first.session, desktop, tx)?;
-            }
-        }
-        if unsafe { SetTimer(Some(hwnd), CLICK_TIMER, GetDoubleClickTime(), None) } != 0 {
-            self.pending = Some(press);
-            return Ok(());
-        }
-        self.perform(Gesture::Click, press.session, desktop, tx)
     }
 
     fn slide(
@@ -265,6 +199,18 @@ pub(super) fn pump(
         let mut dirty = false;
         let mut refresh = false;
         let mut region = None;
+        // 分层窗口位置不变。将鼠标的客户区坐标转换到当前可见内容，屏幕坐标仍用于拖动。
+        if let Some(w) = &window
+            && msg.hwnd == w.hwnd
+            && w.behavior.folded > 0.
+            && matches!(
+                msg.message,
+                WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP
+            )
+        {
+            let x = msg.lParam.0 as i16 as i32 - w.fold_offset();
+            msg.lParam.0 = (msg.lParam.0 & !0xffff) | x as u16 as isize;
+        }
         let remount = msg.message == REMOUNT
             && (msg.wParam.0 == 0
                 || window.as_ref().is_some_and(|w| {
@@ -292,6 +238,12 @@ pub(super) fn pump(
                 ctx.input.pointer = None;
                 window_op!(w.advance_slide());
             }
+        } else if msg.message == WM_TIMER
+            && msg.wParam.0 == floating::FOLD
+            && let Some(w) = &mut window
+            && w.hwnd == msg.hwnd
+        {
+            dirty = window_op!(w.advance_fold());
         } else if msg.message == WM_TIMER
             && msg.wParam.0 == floating::SLIDE
             && let Some(w) = &mut window
@@ -334,6 +286,8 @@ pub(super) fn pump(
                 && w.hwnd == msg.hwnd
                 && w.drag.is_none()
                 && desktop.enabled
+                && !w.behavior.passthrough
+                && !w.behavior.hidden
                 && w.monitor.visible()
                 && !w.collapsed()
                 && !ctx.input.down
@@ -359,18 +313,10 @@ pub(super) fn pump(
                 refresh = true;
                 dirty = true;
             }
-        } else if msg.message == WM_TIMER
-            && msg.wParam.0 == CLICK_TIMER
-            && window.as_ref().is_some_and(|w| w.hwnd == msg.hwnd)
-        {
-            if !matches!((pointer.pending,pointer.cover),(Some(a),Some(b)) if a.pairs(b))
-                && let Some(first) = pointer.cancel_click(msg.hwnd)
-                && Some(first.session) == panel.session
-            {
-                pointer.perform(Gesture::Click, first.session, desktop, tx)?;
-            }
         } else if let Some(w) = &window
             && w.hwnd == msg.hwnd
+            && !w.behavior.passthrough
+            && !w.behavior.hidden
             && w.drag.is_none()
             && !panel.sliding()
             && !w.collapsed()
@@ -405,6 +351,8 @@ pub(super) fn pump(
             }
         } else if let Some(w) = &mut window
             && msg.hwnd == w.hwnd
+            && !w.behavior.hidden
+            && !w.behavior.passthrough
             && matches!(
                 msg.message,
                 WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | MOUSE_LEAVE | CAPTURE_LOST
@@ -419,7 +367,6 @@ pub(super) fn pump(
                 if press.moved(msg.pt) {
                     panel.moving = w.drag.is_some_and(|drag| drag.moving());
                     pointer.cover = None;
-                    pointer.cancel_click(w.hwnd);
                 } else if msg.message == WM_LBUTTONUP {
                     pointer.cover = None;
                     clicked = true;
@@ -432,9 +379,7 @@ pub(super) fn pump(
                     if panel.session == Some(press.session)
                         && unsafe { WindowFromPoint(msg.pt) } == w.hwnd
                     {
-                        pointer.click(w.hwnd, press, desktop, tx)?;
-                    } else {
-                        pointer.cancel_click(w.hwnd);
+                        pointer.perform(Gesture::Click, press.session, desktop, tx)?;
                     }
                 }
             }
@@ -463,18 +408,10 @@ pub(super) fn pump(
                         .map(|session| Press {
                             session,
                             point: msg.pt,
-                            time: msg.time,
                         });
                     // 缩放热区也接受封面点击，超过拖动阈值后才进入缩放。
                     if pointer.cover.is_some() {
                         panel.moving = true;
-                    }
-                    if let (Some(first), Some(second)) = (pointer.pending, pointer.cover)
-                        && first.pairs(second)
-                    {
-                        unsafe {
-                            let _ = KillTimer(Some(w.hwnd), CLICK_TIMER);
-                        }
                     }
                     pointer.pressed_session = if dismiss || w.drag.is_some() {
                         None
@@ -484,9 +421,6 @@ pub(super) fn pump(
                 }
             }
             if w.drag.is_none() {
-                if pointer.cover.is_some() {
-                    pointer.cancel_click(w.hwnd);
-                }
                 pointer.cover = None;
             }
             if let Some(drag) = dragging
@@ -511,11 +445,6 @@ pub(super) fn pump(
             match desktop.poll() {
                 Change::Exit => break,
                 Change::Panel => {
-                    if previous.mouse != desktop.layout.mouse
-                        && let Some(w) = &window
-                    {
-                        pointer.cancel_click(w.hwnd);
-                    }
                     if lyrics_hidden != desktop.layout.lyrics_hidden {
                         lyrics_hidden = desktop.layout.lyrics_hidden;
                         tx.send(Event::Lyrics(!lyrics_hidden))?;
@@ -549,9 +478,6 @@ pub(super) fn pump(
                 continue;
             }
             if matches!(update, Update::Session(_)) {
-                if let Some(w) = &window {
-                    pointer.cancel_click(w.hwnd);
-                }
                 pointer.auxiliary = None;
                 pointer.accept_volume = false;
                 if panel.sliding() {
@@ -575,8 +501,6 @@ pub(super) fn pump(
         // 无会话或用户隐藏面板时，释放位图、Explorer 钩子和 UIA 订阅，只保留托盘和媒体监听。
         let active = desktop.enabled && panel.session.is_some();
         if (remount || !active) && window.is_some() {
-            pointer.pending = None;
-            pointer.last_immediate = None;
             pointer.cover = None;
             drop(window.take());
             ctx = panel_context(panel.light_theme());
@@ -621,6 +545,30 @@ pub(super) fn pump(
             if w.float.is_none() {
                 dirty |= window_op!(w.monitor.update(w.hwnd, desktop.layout, refresh));
             }
+        }
+        if let Some(w) = &mut window
+            && w.float.is_some()
+            && (refresh
+                || dirty
+                || matches!(
+                    msg.message,
+                    WM_MOUSEMOVE | MOUSE_LEAVE | WM_LBUTTONUP | CAPTURE_LOST
+                )
+                || (msg.message == WM_TIMER
+                    && matches!(msg.wParam.0, floating::FULLSCREEN | floating::SHRINK)))
+            && window_op!(w.sync_behavior(desktop.layout, &mut panel, &mut ctx, &msg, refresh))
+        {
+            dirty = true;
+            region = None;
+        }
+        // 拖动预览只刷新数字，不查询 Explorer，不写注册表。松手后由 commit_drag 保存。
+        if let Some(w) = &window
+            && msg.message == WM_MOUSEMOVE
+            && w.drag.is_some()
+            && pointer.cover.is_none()
+            && let Some(offset) = w.monitor.taskbar_offset()
+        {
+            crate::desktop::sync_taskbar_offset(offset);
         }
         let progress_tick = msg.message == WM_TIMER
             && msg.wParam.0 == PROGRESS_TIMER
@@ -679,56 +627,14 @@ mod mouse_tests {
     use super::*;
 
     #[test]
-    fn unbound_double_click_only_fires_the_first_click() {
-        let mut pointer = PointerState::default();
-        let first = Press {
-            session: 7,
-            point: POINT { x: 24, y: 24 },
-            time: 100,
-        };
-        let later = Press {
-            time: 101 + unsafe { GetDoubleClickTime() },
-            ..first
-        };
-        assert!(pointer.accept_immediate(first));
-        assert!(!pointer.accept_immediate(Press { time: 101, ..first }));
-        assert!(pointer.accept_immediate(later));
-        assert!(pointer.accept_immediate(Press {
-            time: later.time + 1,
-            session: 8,
-            ..first
-        }));
-        pointer.cancel_click(HWND::default());
-        assert!(pointer.accept_immediate(Press {
-            time: later.time + 2,
-            session: 8,
-            ..first
-        }));
-    }
-
-    #[test]
-    fn double_click_requires_same_session_time_and_position() {
+    fn cover_press_respects_system_drag_threshold() {
         let press = Press {
             session: 7,
-            point: POINT { x: 20, y: 20 },
-            time: u32::MAX - 5,
+            point: POINT { x: 24, y: 24 },
         };
-        assert!(press.pairs(Press { time: 1, ..press }));
-        assert!(!press.pairs(Press {
-            session: 8,
-            ..press
-        }));
-        assert!(!press.pairs(Press {
-            time: 50000,
-            ..press
-        }));
-        let far = POINT { x: 2000, y: 20 };
-        assert!(!press.pairs(Press {
-            point: far,
-            ..press
-        }));
         assert!(!press.moved(press.point));
-        assert!(press.moved(far));
+        assert!(press.moved(POINT { x: 2000, y: 24 }));
+        assert!(press.moved(POINT { x: 24, y: 2000 }));
     }
 
     #[test]

@@ -111,17 +111,30 @@ fn settings_window_smoke() -> Result<()> {
         );
         paint();
     };
-    wheel(-120);
+    wheel(-240);
     preview("blur-scroll");
     click(321., 627.);
     assert!(
         matches!(take_events().as_slice(),[Event::Tray(TrayEvent::Menu(id))] if id=="edge-auto-hide")
     );
-    wheel(120);
+    wheel(-480);
+    preview("desktop-behavior");
+    for (y, expected) in [
+        (517., "pause-shrink"),
+        (572., "click-through"),
+        (627., "hide-fullscreen"),
+    ] {
+        click(321., y);
+        assert!(
+            matches!(take_events().as_slice(),[Event::Tray(TrayEvent::Menu(id))] if id==expected),
+            "{expected}"
+        );
+    }
+    wheel(720);
     desktop.layout.select("background-cover");
     sync(&desktop);
     paint();
-    click(265., 517.);
+    click(265., 572.);
     assert!(
         matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="desktop-default")
     );
@@ -130,11 +143,11 @@ fn settings_window_smoke() -> Result<()> {
     sync(&desktop);
     paint();
     preview("desktop-default");
-    click(321., 572.);
+    click(321., 627.);
     assert!(
         matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="edge-auto-hide")
     );
-    click(321., 517.);
+    click(321., 572.);
     assert!(
         matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="desktop-capsule")
     );
@@ -146,10 +159,38 @@ fn settings_window_smoke() -> Result<()> {
     assert!(take_events().is_empty());
     click(265., 368.);
     assert!(matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="left"));
-    desktop.layout.position = crate::layout::Position::Custom(40000);
+    desktop.layout.position = crate::layout::Position::Right;
+    desktop.layout.taskbar_offset = -20;
     sync(&desktop);
     paint();
     preview("custom");
+    sync_taskbar_offset(-123);
+    paint();
+    click(328., 423.);
+    assert!(matches!(
+        take_events().as_slice(),
+        [Event::TaskbarOffset(-122)]
+    ));
+    click(270., 423.);
+    let key = |msg, code| {
+        unsafe {
+            SendMessageW(hwnd, msg, Some(WPARAM(code)), None);
+        }
+        paint();
+    };
+    key(WM_KEYDOWN, VK_HOME.0 as usize);
+    for _ in 0..4 {
+        key(WM_KEYDOWN, VK_DELETE.0 as usize);
+    }
+    take_events();
+    for c in "-45".bytes() {
+        key(WM_CHAR, c as usize);
+    }
+    key(WM_KEYDOWN, VK_RETURN.0 as usize);
+    assert!(matches!(
+        take_events().last(),
+        Some(Event::TaskbarOffset(-45))
+    ));
     click(315., 368.);
     assert!(take_events().is_empty());
     desktop.layout = Layout::default();
@@ -159,14 +200,36 @@ fn settings_window_smoke() -> Result<()> {
     assert!(
         matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="progress-gradient")
     );
-    click(321., 517.);
+    assert!(desktop.layout.floating.is_none());
+    click(265., 572.);
+    assert!(
+        matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="desktop-default")
+    );
+    click(321., 627.);
     assert!(
         matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="rotate-cover")
     );
-    click(321., 572.);
+    wheel(-120);
+    click(321., 627.);
     assert!(
         matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="edge-auto-hide")
     );
+    wheel(-480);
+    preview("docked-behavior");
+    click(328., 462.);
+    assert!(matches!(take_events().as_slice(), [Event::TabWidth(3)]));
+    for (y, expected) in [
+        (517., "pause-shrink"),
+        (572., "click-through"),
+        (627., "hide-fullscreen"),
+    ] {
+        click(321., y);
+        assert!(
+            matches!(take_events().as_slice(),[Event::Tray(TrayEvent::Menu(id))] if id==expected),
+            "{expected}"
+        );
+    }
+    wheel(600);
     desktop.layout.select("progress-gradient");
     sync(&desktop);
     paint();

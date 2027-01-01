@@ -222,6 +222,7 @@ fn desktop_smoke() -> Result<()> {
         GetWindowRect(window.hwnd, &mut after)?;
     }
     assert_eq!(after.left - before.left, 80);
+    assert_eq!(window.monitor.taskbar_offset().unwrap(), 80);
     assert_eq!(after.right - before.right, 80);
     msg.message = WM_LBUTTONUP;
     window.pointer(&msg, &mut ctx, &mut panel)?;
@@ -248,6 +249,64 @@ fn desktop_smoke() -> Result<()> {
     assert!(!hit(0));
     assert!(hit(handle));
     assert!(!hit(after.right - after.left - 1));
+    let mut offset = window.monitor.taskbar_offset().unwrap();
+    assert_eq!(custom.position, layout.position);
+    assert_eq!(offset, custom.taskbar_offset);
+    offset += 1;
+    let mut adjusted = custom;
+    adjusted.taskbar_offset = offset;
+    window.monitor.update(window.hwnd, adjusted, false)?;
+    assert_eq!(window.monitor.taskbar_offset(), Some(offset));
+    for position in [layout::Position::Left, layout::Position::Right] {
+        adjusted.position = position;
+        adjusted.taskbar_offset = 0;
+        window.monitor.update(window.hwnd, adjusted, false)?;
+        let mut anchor = RECT::default();
+        unsafe {
+            GetWindowRect(window.hwnd, &mut anchor)?;
+        }
+        for delta in [-15, 15] {
+            adjusted.taskbar_offset = delta;
+            window.monitor.update(window.hwnd, adjusted, false)?;
+            unsafe {
+                GetWindowRect(window.hwnd, &mut after)?;
+            }
+            assert_eq!(after.left - anchor.left, delta);
+            assert_eq!(window.monitor.taskbar_offset(), Some(delta));
+        }
+    }
+    // 松手前仍显示相对原基准的偏移，松手后按实际落点换算。
+    adjusted.position = layout::Position::Right;
+    adjusted.taskbar_offset = 0;
+    window.monitor.update(window.hwnd, adjusted, false)?;
+    let right_drag = window
+        .monitor
+        .drag_at(
+            POINT {
+                x: handle,
+                y: window.height / 2,
+            },
+            panel.height,
+            100,
+            panel.width,
+            window.scale,
+        )
+        .unwrap();
+    unsafe {
+        GetWindowRect(window.hwnd, &mut after)?;
+    }
+    let span = after.left - before.left;
+    window.monitor.drag_to(right_drag, 100 - span, window.scale);
+    window
+        .monitor
+        .place(window.hwnd, after.right - after.left, false)?;
+    assert_eq!(window.monitor.taskbar_offset(), Some(-span));
+    let dropped = window
+        .monitor
+        .finish_drag(right_drag, adjusted, panel.width);
+    assert_eq!(dropped.position, layout::Position::Left);
+    assert_eq!(dropped.taskbar_offset, 0);
+    assert_eq!(window.monitor.taskbar_offset(), Some(0));
     window.monitor.update(window.hwnd, layout, false)?;
     let (tx, rx) = mpsc::channel();
     tx.send(Event::Stop)?;

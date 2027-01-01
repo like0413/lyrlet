@@ -2,9 +2,7 @@ mod controls;
 mod disc;
 mod lyrics;
 mod surface;
-use crate::layout::{
-    BackgroundStyle, COVER_SIZE, LyricsAlignment, LyricsStyle, PanelWidth, cover_left,
-};
+use crate::layout::{BackgroundStyle, COVER_SIZE, LyricsAlignment, LyricsStyle, PanelWidth};
 use crate::media::{Action, Playback, Update};
 use cpui::{App, Bitmap, Color, FillRule, Font, FontWeight, Frame, Painter, Path, Rect, Ui};
 use cpui::{Snapshot, TextAntialias};
@@ -245,6 +243,7 @@ pub struct Panel {
     pub moving: bool,
     pub resizing: bool,
     pub capsule: bool,
+    pub cover_only: bool,
     pub rotate_cover: bool,
     disc: disc::Disc,
     controls: controls::Motion,
@@ -282,6 +281,7 @@ impl Default for Panel {
             moving: false,
             resizing: false,
             capsule: false,
+            cover_only: false,
             rotate_cover: crate::layout::Layout::default().rotate_cover,
             disc: disc::Disc::default(),
             controls: controls::Motion::default(),
@@ -594,6 +594,10 @@ impl Panel {
         }
         self.disc = disc::Disc::default();
         self.art = next;
+    }
+
+    pub fn playing(&self) -> bool {
+        self.playback.playing
     }
 
     pub fn showing_volume(&self) -> bool {
@@ -916,7 +920,7 @@ impl App for Panel {
                 }
                 ui.row()
                     .size(width, self.height)
-                    .pl(cover_left(self.height))
+                    .pl(self.cover_bounds().x)
                     .pr(RIGHT_PAD)
                     .gap(0)
                     .items_center()
@@ -942,7 +946,7 @@ impl App for Panel {
                                 p.text(Font::ui(20.), (10., 4.), "♫", ink);
                             });
                         }
-                        if self.show_lyrics {
+                        if self.cover_only || self.show_lyrics {
                             return;
                         }
                         ui.row()

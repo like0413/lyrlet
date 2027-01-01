@@ -28,6 +28,39 @@ fn desktop_zoom_fits_work_area() {
 }
 
 #[test]
+fn snap_edges_and_screen_centers_independently() {
+    let screen = RECT {
+        left: -1920,
+        top: 0,
+        right: 0,
+        bottom: 1080,
+    };
+    let work = RECT {
+        bottom: 1040,
+        ..screen
+    };
+    let size = SIZE { cx: 240, cy: 48 };
+    for (x, y, a, b, edge) in [
+        (-1086, 522, -1080, 516, None),
+        (-1079, 211, -1080, 211, None),
+        (-400, 511, -400, 516, None),
+        (-1913, 512, -1920, 516, Some(Edge::Left)),
+        (-1073, 985, -1080, 992, Some(Edge::Bottom)),
+        (-247, 3, -240, 0, Some(Edge::Top)),
+        (-1069, 505, -1069, 505, None),
+    ] {
+        for moving in [true, false] {
+            let (p, e) = snap(POINT { x, y }, size, work, screen, 10, moving);
+            assert_eq!((p.x, p.y, e), (a, b, edge));
+        }
+    }
+    // 跨屏拖动不能被原屏边界截住。
+    let outside = POINT { x: -100, y: 300 };
+    assert_eq!(snap(outside, size, work, screen, 10, true).0.x, -100);
+    assert_eq!(snap(outside, size, work, screen, 10, false).0.x, -240);
+}
+
+#[test]
 fn snap_to_nearest_work_edge() {
     let work = RECT {
         left: -1920,
@@ -41,9 +74,10 @@ fn snap_to_nearest_work_edge() {
         (-100, 300, -240, 300, Some(Edge::Right)),
         (-500, -20, -500, 0, Some(Edge::Top)),
         (-500, 990, -500, 992, Some(Edge::Bottom)),
-        (-500, 500, -500, 500, None),
+        (-500, 500, -500, 496, None),
+        (-500, 470, -500, 470, None),
     ] {
-        let (p, edge) = snap(POINT { x, y }, size, work, 10);
+        let (p, edge) = snap(POINT { x, y }, size, work, work, 10, false);
         assert_eq!((p.x, p.y, edge), (a, b, e));
     }
 }
@@ -66,6 +100,7 @@ fn floating_smoke() -> Result<()> {
     assert_eq!(w.height, original);
     let layout = layout::Layout {
         // 直接按原始尺寸拖动，任务栏按钮的异步查询由 desktop_smoke 单独验证。
+        position: layout::Position::Left,
         taskbar_first: false,
         desktop_zoom: 100,
         desktop_capsule: false,
@@ -100,6 +135,45 @@ fn floating_smoke() -> Result<()> {
     w.render(&mut ctx, &mut panel, None, true)?;
     assert!(w.shadow.is_some());
     let popup = w.hwnd;
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        GetMonitorInfoW(
+            MonitorFromWindow(popup, MONITOR_DEFAULTTONEAREST),
+            &mut info,
+        )
+        .ok()?;
+    }
+    let r = info.rcMonitor;
+    let center = POINT {
+        x: centered(r.left, r.right, panel.width.pixels(w.scale)),
+        y: centered(r.top, r.bottom, w.height),
+    };
+    for (dx, dy, v, h) in [
+        (4, 60, true, false),
+        (60, 4, false, true),
+        (4, 4, true, true),
+        (60, 60, false, false),
+    ] {
+        let p = POINT {
+            x: center.x + dx,
+            y: center.y + dy,
+        };
+        w.float_to(p, p, panel.width, Placement::Dragging)?;
+        assert_eq!(
+            (
+                w.behavior.vertical.is_some(),
+                w.behavior.horizontal.is_some()
+            ),
+            (v, h)
+        );
+        assert_eq!(unsafe { GetCapture() }, popup);
+    }
+    w.float_to(center, center, panel.width, Placement::Dragging)?;
+    w.float_to(center, center, panel.width, Placement::Released)?;
+    assert!(w.behavior.vertical.is_none() && w.behavior.horizontal.is_none());
     panel.apply(Update::Playback(media::Playback::default()));
     panel.apply(Update::Session(Some(2)));
     panel.apply(Update::Track("自动切歌".into(), "歌手".into()));
@@ -157,7 +231,20 @@ fn floating_smoke() -> Result<()> {
     assert_ne!(unsafe { WindowFromPoint(msg.pt) }, w.hwnd);
     msg.pt.x = bar.left + 1;
     assert_eq!(unsafe { WindowFromPoint(msg.pt) }, w.hwnd);
+    saved.tab_width = 8;
+    assert!(w.sync_host(saved, panel.width)?);
+    assert_eq!(w.tab_size(), (8. * w.desktop_dpi).round() as i32);
+    assert_eq!(
+        unsafe {
+            WindowFromPoint(POINT {
+                x: bar.left + w.tab_size() - 1,
+                y: msg.pt.y,
+            })
+        },
+        w.hwnd
+    );
     assert!(w.pointer(&msg, &mut ctx, &mut panel)?);
+    assert!(!w.collapsed());
     w.render(&mut ctx, &mut panel, None, true)?;
     assert!(!w.float.as_ref().unwrap().hidden);
     let animate = |w: &mut Window| -> Result<()> {
@@ -218,7 +305,7 @@ fn floating_smoke() -> Result<()> {
         );
     }
     msg.message = WM_MOUSEMOVE;
-    w.pointer(&msg, &mut ctx, &mut panel)?;
+    assert!(w.pointer(&msg, &mut ctx, &mut panel)?);
     w.render(&mut ctx, &mut panel, None, true)?;
     assert!(!w.float.as_ref().unwrap().hidden);
     animate(&mut w)?;
@@ -289,8 +376,11 @@ fn floating_smoke() -> Result<()> {
         y: y + height,
     };
     w.pointer(&msg, &mut ctx, &mut panel)?;
-    assert!(w.drag.unwrap().moving());
+    let docking = w.drag.unwrap();
+    assert!(docking.moving());
     msg.message = WM_LBUTTONUP;
+    assert!(w.monitor.taskbar_offset().is_none());
+    assert!(w.monitor.clip().highlight);
     msg.pt = POINT {
         x: bar.left + 160,
         y: bar.top + 10,
@@ -307,6 +397,13 @@ fn floating_smoke() -> Result<()> {
     assert_eq!(w.scale, w.bar_scale);
     assert_eq!(rect.top, bar.top);
     assert!((rect.left + grip - msg.pt.x).abs() <= 1);
+    assert_eq!(w.monitor.taskbar_offset().unwrap(), rect.left - bar.left);
+    assert!(!w.monitor.clip().highlight);
+    let dropped = w
+        .monitor
+        .finish_drag(docking, layout::Layout::default(), panel.width);
+    assert_eq!(dropped.position, layout::Position::Left);
+    assert_eq!(dropped.taskbar_offset, rect.left - bar.left);
     msg.hwnd = w.hwnd;
     msg.message = WM_LBUTTONDOWN;
     msg.lParam = LPARAM(((original as isize / 2) << 16) + grip as isize);
@@ -473,4 +570,128 @@ fn top_tab_is_twice_as_long_as_side_tabs() {
         assert_eq!(Edge::Bottom.tab_length(w, h), h);
     }
     assert_eq!(Edge::Top.tab_length(90, 60), 90);
+}
+
+#[test]
+fn fullscreen_requires_the_whole_panel_monitor() {
+    let screen = RECT {
+        left: -1920,
+        top: 0,
+        right: 0,
+        bottom: 1080,
+    };
+    assert!(covers_monitor(screen, screen));
+    assert!(!covers_monitor(
+        RECT {
+            bottom: 1040,
+            ..screen
+        },
+        screen
+    ));
+    assert!(!covers_monitor(RECT { top: 30, ..screen }, screen));
+    assert!(!covers_monitor(
+        RECT {
+            left: 0,
+            right: 1920,
+            ..screen
+        },
+        screen
+    ));
+}
+
+#[test]
+#[ignore = "需要 Explorer 桌面，短暂显示测试面板"]
+fn behavior_floating_smoke() -> Result<()> {
+    let (instance, _) = initialize()?;
+    let mut panel = Panel::default();
+    panel.apply(Update::Session(Some(1)));
+    let mut w = Window::attach(instance, &mut panel)?.unwrap();
+    let mut ctx = panel_context(false);
+    let mut l = layout::Layout {
+        floating: Some((160, 180)),
+        click_through: true,
+        pause_shrink: true,
+        taskbar_first: false,
+        ..Default::default()
+    };
+    let event = MSG::default();
+    w.sync_host(l, panel.width)?;
+    assert!(w.sync_behavior(l, &mut panel, &mut ctx, &event, true)?);
+    assert!(w.behavior.waiting && !w.edge_auto_hide);
+    assert_ne!(
+        unsafe { GetWindowLongW(w.hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TRANSPARENT.0,
+        0
+    );
+    let shrink = MSG {
+        hwnd: w.hwnd,
+        message: WM_TIMER,
+        wParam: WPARAM(SHRINK),
+        ..Default::default()
+    };
+    assert!(w.sync_behavior(l, &mut panel, &mut ctx, &shrink, false)?);
+    w.render(&mut ctx, &mut panel, None, true)?;
+    let full = panel.width.pixels(w.scale);
+    assert_eq!(w.visible_width(), full);
+    let step = |w: &mut Window, ms| -> Result<()> {
+        w.behavior.fold.as_mut().unwrap().start -= std::time::Duration::from_millis(ms);
+        w.advance_fold().map(|_| ())
+    };
+    step(&mut w, 45)?;
+    assert!(w.visible_width() > w.height && w.visible_width() < full);
+    w.layer
+        .verify_centered_capsule(full as usize, w.visible_width() as usize);
+    step(&mut w, 180)?;
+    assert!(w.behavior.fold.is_none());
+    w.render(&mut ctx, &mut panel, None, true)?;
+    assert!(panel.cover_only);
+    w.layer
+        .verify_centered_capsule(full as usize, w.height as usize);
+    assert_eq!(w.fold_offset(), (full - w.height) / 2);
+    let compact_width = w.visible_width();
+    assert!(w.behavior.compact && compact_width == w.height && w.frame_ms.is_none());
+    let pos = w.float.as_ref().unwrap().position;
+    panel.apply(Update::Playback(media::Playback::playing_for_test()));
+    assert!(w.sync_behavior(l, &mut panel, &mut ctx, &event, false)?);
+    w.render(&mut ctx, &mut panel, None, true)?;
+    assert!(!panel.cover_only);
+    assert_eq!(w.visible_width(), compact_width);
+    step(&mut w, 45)?;
+    assert!(w.visible_width() > compact_width && w.visible_width() < full);
+    step(&mut w, 180)?;
+    assert!(w.behavior.fold.is_none());
+    assert_eq!(w.visible_width(), panel.width.pixels(w.scale));
+    assert_eq!(w.float.as_ref().unwrap().position, pos);
+    panel.apply(Update::Playback(media::Playback::default()));
+    w.sync_behavior(l, &mut panel, &mut ctx, &event, false)?;
+    w.sync_behavior(l, &mut panel, &mut ctx, &shrink, false)?;
+    assert!(w.behavior.compact);
+    step(&mut w, 45)?;
+    let midway = w.visible_width();
+    l.click_through = false;
+    l.edge_auto_hide = false;
+    w.sync_host(l, panel.width)?;
+    w.sync_behavior(l, &mut panel, &mut ctx, &event, true)?;
+    assert_eq!(
+        unsafe { GetWindowLongW(w.hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TRANSPARENT.0,
+        0
+    );
+    ctx.input.pointer = Some((12., 12.));
+    assert!(w.sync_behavior(l, &mut panel, &mut ctx, &event, false)?);
+    assert!(!w.behavior.compact);
+    assert_eq!(w.visible_width(), midway);
+    step(&mut w, 180)?;
+    assert_eq!(w.visible_width(), full);
+    w.render(&mut ctx, &mut panel, None, true)?;
+    w.set_fullscreen_hidden(true, &mut ctx)?;
+    assert!(w.shadow.is_none() && !unsafe { IsWindowVisible(w.hwnd).as_bool() });
+    w.set_fullscreen_hidden(false, &mut ctx)?;
+    w.render(&mut ctx, &mut panel, None, true)?;
+    assert!(unsafe { IsWindowVisible(w.hwnd).as_bool() });
+    l.hide_fullscreen = true;
+    w.sync_behavior(l, &mut panel, &mut ctx, &event, true)?;
+    assert!(w.behavior.watching);
+    l.floating = None;
+    w.sync_host(l, panel.width)?;
+    assert!(!w.behavior.watching && !w.behavior.hidden && !w.behavior.compact);
+    Ok(())
 }

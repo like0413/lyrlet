@@ -4,6 +4,77 @@ use windows::Win32::UI::Input::{
     RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEMOUSE, RegisterRawInputDevices,
 };
 
+pub(super) const SHRINK: usize = 7;
+pub(super) const FULLSCREEN: usize = 8;
+pub(super) const FOLD: usize = 9;
+const PAUSE_DELAY_MS: u32 = 300;
+
+#[derive(Default)]
+pub(super) struct Behavior {
+    pub compact: bool,
+    pub hidden: bool,
+    pub passthrough: bool,
+    watching: bool,
+    waiting: bool,
+    vertical: Option<layer::Guide>,
+    horizontal: Option<layer::Guide>,
+    fold: Option<Slide>,
+    pub folded: f32,
+}
+
+fn covers_monitor(client: RECT, screen: RECT) -> bool {
+    client.left <= screen.left
+        && client.top <= screen.top
+        && client.right >= screen.right
+        && client.bottom >= screen.bottom
+}
+
+// 按前台窗口客户区判断，普通最大化窗口仍有标题栏或任务栏。
+fn fullscreen_on(panel: HWND) -> bool {
+    unsafe {
+        let foreground = GetForegroundWindow();
+        if foreground.is_invalid()
+            || foreground == panel
+            || foreground == GetShellWindow()
+            || !IsWindowVisible(foreground).as_bool()
+            || IsIconic(foreground).as_bool()
+        {
+            return false;
+        }
+        let mut class = [0u16; 64];
+        let len = GetClassNameW(foreground, &mut class) as usize;
+        if [
+            "Progman",
+            "WorkerW",
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+        ]
+        .iter()
+        .any(|name| class[..len].iter().copied().eq(name.encode_utf16()))
+        {
+            return false;
+        }
+        let monitor = MonitorFromWindow(panel, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let mut r = RECT::default();
+        let mut origin = POINT::default();
+        if !GetMonitorInfoW(monitor, &mut info).as_bool()
+            || GetClientRect(foreground, &mut r).is_err()
+            || !ClientToScreen(foreground, &mut origin).as_bool()
+        {
+            return false;
+        }
+        r.left = origin.x;
+        r.top = origin.y;
+        r.right += origin.x;
+        r.bottom += origin.y;
+        covers_monitor(r, info.rcMonitor)
+    }
+}
+
 const HIDE_DELAY_MS: u32 = 700;
 
 // 贴边面板不激活窗口，不能依赖失焦通知。只在展开时订阅鼠标，保留正常点击投递。
@@ -127,35 +198,252 @@ fn zoom_limit(work: RECT, width: layout::PanelWidth, height: f32, dpi: f32) -> u
     ((horizontal.min(vertical) * 100. / dpi).floor() as u32).clamp(100, layout::MAX_ZOOM)
 }
 
-fn snap(pt: POINT, size: SIZE, work: RECT, gap: i32) -> (POINT, Option<Edge>) {
-    let right = (work.right - size.cx).max(work.left);
-    let bottom = (work.bottom - size.cy).max(work.top);
-    let mut p = POINT {
-        x: pt.x.clamp(work.left, right),
-        y: pt.y.clamp(work.top, bottom),
+fn centered(start: i32, end: i32, extent: i32) -> i32 {
+    start + (end - start - extent).div_euclid(2)
+}
+
+// 拖动时只吸附附近的目标，允许跨屏。松手后才将越界部分收回工作区。
+fn snap(
+    pt: POINT,
+    size: SIZE,
+    work: RECT,
+    screen: RECT,
+    gap: i32,
+    moving: bool,
+) -> (POINT, Option<Edge>) {
+    let axis = |value: i32, extent: i32, lo: i32, hi: i32, start: i32, end: i32| {
+        let last = (hi - extent).max(lo);
+        let pos = if moving { value } else { value.clamp(lo, last) };
+        let center = centered(start, end, extent).clamp(lo, last);
+        let target = [lo, last, center]
+            .into_iter()
+            .min_by_key(|&x| pos.abs_diff(x))
+            .unwrap();
+        if pos.abs_diff(target) <= gap as u32 {
+            target
+        } else {
+            pos
+        }
     };
-    let (distance, edge) = [
-        (p.x - work.left, Edge::Left),
-        (right - p.x, Edge::Right),
-        (p.y - work.top, Edge::Top),
-        (bottom - p.y, Edge::Bottom),
+    let p = POINT {
+        x: axis(
+            pt.x,
+            size.cx,
+            work.left,
+            work.right,
+            screen.left,
+            screen.right,
+        ),
+        y: axis(
+            pt.y,
+            size.cy,
+            work.top,
+            work.bottom,
+            screen.top,
+            screen.bottom,
+        ),
+    };
+    // 在角落同时对齐两边，只沿更近的边隐藏。单独吸附中心线不触发隐藏。
+    let edge = [
+        (p.x == work.left, pt.x.abs_diff(work.left), Edge::Left),
+        (
+            p.x + size.cx == work.right,
+            pt.x.abs_diff(work.right - size.cx),
+            Edge::Right,
+        ),
+        (p.y == work.top, pt.y.abs_diff(work.top), Edge::Top),
+        (
+            p.y + size.cy == work.bottom,
+            pt.y.abs_diff(work.bottom - size.cy),
+            Edge::Bottom,
+        ),
     ]
     .into_iter()
-    .min_by_key(|v| v.0)
-    .unwrap();
-    if distance > gap {
-        return (p, None);
-    }
-    match edge {
-        Edge::Left => p.x = work.left,
-        Edge::Right => p.x = right,
-        Edge::Top => p.y = work.top,
-        Edge::Bottom => p.y = bottom,
-    }
-    (p, Some(edge))
+    .filter(|v| v.0)
+    .min_by_key(|v| v.1)
+    .map(|v| v.2);
+    (p, edge)
 }
 
 impl Window {
+    pub(super) fn visible_width(&self) -> i32 {
+        let width = self.monitor.clip().right;
+        if self.behavior.folded == 0. {
+            return width;
+        }
+        // 按物理像素收成正方形，避免文字起点和 DPI 舍入压窄圆形。
+        let narrow = width.min(self.height);
+        width - ((width - narrow) as f32 * self.behavior.folded).round() as i32
+    }
+
+    pub(super) fn fold_offset(&self) -> i32 {
+        if self.behavior.folded == 0. {
+            return 0;
+        }
+        (self.monitor.clip().right - self.visible_width()) / 2
+    }
+
+    fn set_compact(&mut self, compact: bool) {
+        self.behavior.compact = compact;
+        // 从上一帧实际显示的位置反向展开，避免中途恢复播放时宽度跳变。
+        if !self.behavior.hidden
+            && !self.collapsed()
+            && unsafe { SetTimer(Some(self.hwnd), FOLD, 15, None) } != 0
+        {
+            self.behavior.fold = Some(Slide {
+                start: std::time::Instant::now(),
+                from: 1. - self.behavior.folded,
+            });
+        } else {
+            self.stop_fold();
+        }
+    }
+
+    fn stop_fold(&mut self) {
+        if self.behavior.fold.take().is_some() {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), FOLD);
+            }
+        }
+        self.behavior.folded = if self.behavior.compact { 1. } else { 0. };
+    }
+
+    pub(super) fn advance_fold(&mut self) -> Result<bool> {
+        let Some(slide) = &self.behavior.fold else {
+            return Ok(false);
+        };
+        let (visible, done) = slide.sample(self.behavior.compact);
+        let previous = self.visible_width();
+        self.behavior.folded = 1. - visible;
+        if done {
+            self.stop_fold();
+            // 最后一帧移除文字层，避免边缘露出歌名。
+            if self.behavior.compact {
+                return Ok(true);
+            }
+        }
+        // 只改变可见范围，复用当前帧，不重新排版或修改用户设定的宽度。
+        if self.visible_width() != previous && !self.behavior.hidden && !self.collapsed() {
+            self.present(None)?;
+            self.sync_shadow();
+        }
+        Ok(false)
+    }
+
+    pub(super) fn sync_behavior(
+        &mut self,
+        layout: layout::Layout,
+        panel: &mut Panel,
+        ctx: &mut Context,
+        msg: &MSG,
+        refresh: bool,
+    ) -> Result<bool> {
+        if self.float.is_none() || self.drag.is_some() || panel.sliding() || ctx.input.down {
+            return Ok(false);
+        }
+        let hwnd = self.hwnd;
+        let timer = |id| msg.message == WM_TIMER && msg.hwnd == hwnd && msg.wParam.0 == id;
+        let mut changed = false;
+        if self.behavior.passthrough != layout.click_through {
+            unsafe {
+                let style = GetWindowLongW(self.hwnd, GWL_EXSTYLE);
+                let bit = WS_EX_TRANSPARENT.0 as i32;
+                SetWindowLongW(
+                    self.hwnd,
+                    GWL_EXSTYLE,
+                    if layout.click_through {
+                        style | bit
+                    } else {
+                        style & !bit
+                    },
+                );
+            }
+            self.behavior.passthrough = layout.click_through;
+            ctx.input.pointer = None;
+            panel.dismiss_volume();
+            changed = true;
+        }
+        if self.behavior.watching != layout.hide_fullscreen {
+            unsafe {
+                if layout.hide_fullscreen {
+                    if SetTimer(Some(self.hwnd), FULLSCREEN, 500, None) == 0 {
+                        return Err(Error::from_thread().into());
+                    }
+                } else {
+                    let _ = KillTimer(Some(self.hwnd), FULLSCREEN);
+                }
+            }
+            self.behavior.watching = layout.hide_fullscreen;
+            changed = true;
+        }
+        if refresh || changed || timer(FULLSCREEN) {
+            changed |= self
+                .set_fullscreen_hidden(layout.hide_fullscreen && fullscreen_on(self.hwnd), ctx)?;
+        }
+        let idle = layout.pause_shrink
+            && !panel.playing()
+            && !panel.showing_volume()
+            && ctx.input.pointer.is_none()
+            && !self.behavior.hidden
+            && !(self.edge_auto_hide && self.float.as_ref().is_some_and(|f| f.edge.is_some()));
+        if !idle && self.behavior.compact {
+            self.set_compact(false);
+            changed = true;
+        }
+        if !idle || timer(SHRINK) {
+            if self.behavior.waiting {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), SHRINK);
+                }
+                self.behavior.waiting = false;
+                if idle {
+                    let mut cursor = POINT::default();
+                    if !layout.click_through
+                        && unsafe {
+                            GetCursorPos(&mut cursor).is_ok()
+                                && WindowFromPoint(cursor) == self.hwnd
+                        }
+                    {
+                        self.track_leave();
+                    } else {
+                        self.set_compact(true);
+                        changed = true;
+                    }
+                }
+            }
+        } else if !self.behavior.compact && !self.behavior.waiting {
+            self.behavior.waiting =
+                unsafe { SetTimer(Some(self.hwnd), SHRINK, PAUSE_DELAY_MS, None) != 0 };
+        }
+        Ok(changed)
+    }
+
+    fn set_fullscreen_hidden(&mut self, hidden: bool, ctx: &mut Context) -> Result<bool> {
+        if self.behavior.hidden == hidden {
+            return Ok(false);
+        }
+        self.behavior.hidden = hidden;
+        ctx.input.pointer = None;
+        if hidden {
+            self.stop_fold();
+            self.shadow = None;
+            unsafe {
+                if self.frame_ms.take().is_some() {
+                    let _ = KillTimer(Some(self.hwnd), FRAME_TIMER);
+                }
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+        } else if self.collapsed() {
+            self.present_tab()?;
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
+        } else {
+            self.defer_hide();
+        }
+        Ok(true)
+    }
+
     pub(super) fn collapsed(&self) -> bool {
         self.float.as_ref().is_some_and(|f| f.hidden)
     }
@@ -210,6 +498,7 @@ impl Window {
             }
             let _ = ShowWindow(old, SW_HIDE);
             self.hwnd = next;
+            self.behavior = Behavior::default();
             if !popup {
                 self.shadow = None;
                 self.float = None;
@@ -255,11 +544,14 @@ impl Window {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        if placement != Placement::Dragging {
+        let moving = placement == Placement::Dragging && self.drag.is_some_and(|d| d.moving());
+        if moving || placement != Placement::Dragging {
             // SAFETY: monitor 由 MonitorFromPoint 取得，info 的大小已初始化。
             unsafe {
                 GetMonitorInfoW(monitor, &mut info).ok()?;
             }
+        }
+        if placement != Placement::Dragging {
             let (mut x, mut y) = (0, 0);
             if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) }.is_ok()
                 && x > 0
@@ -287,13 +579,19 @@ impl Window {
             cy: self.height,
         };
         let mut edge = None;
-        if placement != Placement::Dragging {
-            (p, edge) = snap(
+        if moving || placement != Placement::Dragging {
+            let (target, snapped) = snap(
                 p,
                 size,
                 info.rcWork,
+                info.rcMonitor,
                 (10. * self.desktop_dpi).round() as i32,
+                moving,
             );
+            p = target;
+            if !moving {
+                edge = snapped;
+            }
         }
         if self.float.is_none() {
             self.switch_host(true)?;
@@ -311,6 +609,31 @@ impl Window {
             let _ = KillTimer(Some(self.hwnd), HIDE);
             let _ = KillTimer(Some(self.hwnd), SLIDE);
         }
+        // 辅助线仅在拖动期间出现，和吸附共用屏幕坐标，避免奇数尺寸时错一像素。
+        let screen = info.rcMonitor;
+        let thickness = self.desktop_dpi.round().max(1.) as i32;
+        let x = centered(screen.left, screen.right, thickness);
+        let y = centered(screen.top, screen.bottom, thickness);
+        let vertical = moving && p.x == centered(screen.left, screen.right, size.cx);
+        let horizontal = moving && p.y == centered(screen.top, screen.bottom, size.cy);
+        layer::Guide::sync(
+            &mut self.behavior.vertical,
+            self.hwnd,
+            vertical.then_some(RECT {
+                left: x,
+                right: x + thickness,
+                ..screen
+            }),
+        );
+        layer::Guide::sync(
+            &mut self.behavior.horizontal,
+            self.hwnd,
+            horizontal.then_some(RECT {
+                top: y,
+                bottom: y + thickness,
+                ..screen
+            }),
+        );
         // 播放器切换会话或 Explorer 重建窗口时，贴边面板直接恢复为细条。
         let hidden = self.edge_auto_hide && edge.is_some() && placement == Placement::Restore;
         self.float = Some(Float {
@@ -338,19 +661,24 @@ impl Window {
 
     pub(super) fn sync_shadow(&mut self) {
         let Some(f) = &self.float else { return };
-        if f.hidden || f.slide.is_some() || self.shadow_opacity == 0 {
+        if self.behavior.hidden || f.hidden || f.slide.is_some() || self.shadow_opacity == 0 {
             self.shadow = None;
             return;
         }
-        let size = (self.surface.snapshot().width as i32, self.height);
+        let size = (
+            self.visible_width()
+                .min(self.surface.snapshot().width as i32),
+            self.height,
+        );
         if size.0 == 0 {
             return;
         }
         // 阴影创建失败不影响主面板。
+        let at = (f.position.0 + self.fold_offset(), f.position.1);
         if layer::Shadow::sync(
             &mut self.shadow,
             self.hwnd,
-            f.position,
+            at,
             size,
             self.desktop_capsule,
             self.shadow_opacity,
@@ -366,13 +694,23 @@ impl Window {
         layout: layout::Layout,
         width: layout::PanelWidth,
     ) -> Result<bool> {
+        let width_changed = self.tab_width != layout.tab_width;
+        self.tab_width = layout.tab_width;
+        if width_changed && self.collapsed() && self.slide_offset().is_none() {
+            self.present_tab()?;
+        }
         let capsule_changed = self.desktop_capsule != layout.desktop_capsule;
         self.desktop_capsule = layout.desktop_capsule;
         let zoom_changed = self.desktop_zoom != layout.desktop_zoom;
         self.desktop_zoom = layout.desktop_zoom;
-        let changed = self.edge_auto_hide != layout.edge_auto_hide;
+        // 穿透时无法通过移入细条唤出面板。保留用户的贴边偏好，关闭穿透后恢复。
+        let edge_auto_hide = layout.edge_auto_hide && !layout.click_through;
+        let changed = self.edge_auto_hide != edge_auto_hide;
         if changed {
-            self.set_edge_auto_hide(layout.edge_auto_hide);
+            self.set_edge_auto_hide(edge_auto_hide);
+        }
+        if self.float.is_some() && layout.floating.is_some() {
+            self.monitor.set_dock_position(layout);
         }
         if let Some(f) = &self.float
             && layout.floating.is_some()
@@ -384,7 +722,7 @@ impl Window {
             return Ok(true);
         }
         if self.float.is_some() == layout.floating.is_some() {
-            return Ok(changed || capsule_changed);
+            return Ok(changed || capsule_changed || width_changed);
         }
         if let Some((x, y)) = layout.floating {
             // 先记录主任务栏的可用宽度，供恢复悬浮后首次拖回使用。
@@ -530,7 +868,7 @@ impl Window {
         });
     }
 
-    pub(super) fn slide_offset(&self) -> Option<POINT> {
+    pub(super) fn slide_offset(&self) -> Option<layer::EdgeTransition> {
         let f = self.float.as_ref()?;
         let (visible, _) = f.slide.as_ref()?.sample(f.hidden);
         let shift = |n: i32| ((n - self.tab_size()) as f32 * (1. - visible)).round() as i32;
@@ -541,7 +879,11 @@ impl Window {
             Edge::Top => (0, -shift(self.height)),
             Edge::Bottom => (0, shift(self.height)),
         };
-        Some(POINT { x, y })
+        Some(layer::EdgeTransition {
+            offset: POINT { x, y },
+            tab: self.tab_rect(f.edge?),
+            visible,
+        })
     }
 
     pub(super) fn advance_slide(&mut self) -> Result<()> {
@@ -562,15 +904,11 @@ impl Window {
     }
 
     fn tab_size(&self) -> i32 {
-        ((2. * self.desktop_dpi).round() as i32)
+        ((self.tab_width as f32 * self.desktop_dpi).round() as i32)
             .clamp(1, self.height.min(self.monitor.clip().right))
     }
 
-    // 在原窗口内画窄条，其余像素完全透明并穿透鼠标，避免跨屏露出。
-    fn present_tab(&mut self) -> Result<()> {
-        let Some(edge) = self.float.as_ref().and_then(|f| f.edge) else {
-            return Ok(());
-        };
+    fn tab_rect(&self, edge: Edge) -> RECT {
         let w = self.monitor.clip().right;
         let h = self.height;
         let t = self.tab_size();
@@ -581,16 +919,25 @@ impl Window {
             Edge::Top => ((w - length) / 2, 0, length, t),
             Edge::Bottom => ((w - length) / 2, h - t, length, t),
         };
-        self.layer.present_tab(
-            self.hwnd,
-            SIZE { cx: w, cy: h },
-            RECT {
-                left: x,
-                top: y,
-                right: x + tw,
-                bottom: y + th,
-            },
-        )?;
+        RECT {
+            left: x,
+            top: y,
+            right: x + tw,
+            bottom: y + th,
+        }
+    }
+
+    fn present_tab(&mut self) -> Result<()> {
+        if let Some(edge) = self.float.as_ref().and_then(|f| f.edge) {
+            self.layer.present_tab(
+                self.hwnd,
+                SIZE {
+                    cx: self.monitor.clip().right,
+                    cy: self.height,
+                },
+                self.tab_rect(edge),
+            )?;
+        }
         Ok(())
     }
 }

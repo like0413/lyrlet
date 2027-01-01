@@ -22,6 +22,8 @@ pub(super) enum Event {
     Tray(TrayEvent),
     Mouse(crate::layout::Gesture, crate::layout::MouseAction),
     LyricsSize(u32),
+    TabWidth(u32),
+    TaskbarOffset(i32),
     BackgroundTransparency(u32),
 }
 
@@ -70,6 +72,19 @@ pub(super) fn close() {
             let _ = DestroyWindow(hwnd);
         }
     }
+}
+
+pub(crate) fn sync_taskbar_offset(offset: i32) {
+    WINDOW.with_borrow_mut(|slot| {
+        if let Some(win) = slot
+            && win.app.model.layout.taskbar_offset != offset
+        {
+            win.app.model.layout.taskbar_offset = offset;
+            if win.app.page == view::Page::Panel {
+                win.refresh();
+            }
+        }
+    });
 }
 
 pub(super) fn sync(desktop: &Desktop) {
@@ -320,8 +335,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                             input.push_key(key);
                         }
                         WM_CHAR => {
-                            if let Some(c) =
-                                char::from_u32(wp.0 as u32).filter(char::is_ascii_digit)
+                            if let Some(c) = char::from_u32(wp.0 as u32)
+                                .filter(|c| c.is_ascii_digit() || matches!(c, '-' | '+'))
                             {
                                 input.text.push(c);
                             } else {

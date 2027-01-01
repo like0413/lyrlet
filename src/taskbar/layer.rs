@@ -5,6 +5,19 @@ use windows::{
     core::{Error, Result},
 };
 
+const TAB_COLOR: u32 = 0xe0467196;
+
+pub(super) enum Transition {
+    Edge(EdgeTransition),
+    Fold(i32),
+}
+
+pub(super) struct EdgeTransition {
+    pub offset: POINT,
+    pub tab: RECT,
+    pub visible: f32,
+}
+
 // 复用最大面板宽度的位图。CPUI 原图保持不变，进度条和滚动帧不会重复叠加透明度。
 pub(super) struct Layer {
     dc: HDC,
@@ -73,7 +86,7 @@ impl Layer {
         clip: Clip,
         dirty: Option<RECT>,
         transparent: bool,
-        offset: Option<POINT>,
+        transition: Option<Transition>,
     ) -> Result<()> {
         let size = SIZE {
             cx: frame.width as i32,
@@ -85,7 +98,11 @@ impl Layer {
             right: size.cx,
             bottom: size.cy,
         };
-        let dirty = dirty.filter(|_| offset.is_none());
+        let dirty = dirty.filter(|_| transition.is_none());
+        let inset_x = match transition {
+            Some(Transition::Fold(x)) => x as usize,
+            _ => 0,
+        };
         let mut area = dirty.unwrap_or(full);
         if dirty.is_some() {
             area.left = area.left.max(clip.left);
@@ -93,7 +110,7 @@ impl Layer {
         }
         area.left = area.left.max(0);
         area.top = area.top.max(0);
-        area.right = area.right.min(size.cx);
+        area.right = area.right.min(size.cx - inset_x as i32);
         area.bottom = area.bottom.min(size.cy);
         if area.right <= area.left || area.bottom <= area.top {
             return Ok(());
@@ -104,9 +121,17 @@ impl Layer {
         let dest = unsafe { std::slice::from_raw_parts_mut(self.bits, self.stride * self.height) };
         let radius = (size.cy as f32 * if clip.capsule { 0.5 } else { 0.125 })
             .min((clip.right - clip.left) as f32 / 2.);
+        let glow_depth = if clip.highlight {
+            (size.cy / 12).max(3)
+        } else {
+            0
+        };
         for y in area.top..area.bottom {
             let src = &frame.pixels[y as usize * width..][..width];
             let row = &mut dest[y as usize * self.stride..][..width];
+            // 居中收缩时直接写入偏移后的像素，留白区域透明且不命中鼠标。
+            let (margin, row) = row.split_at_mut(inset_x);
+            margin.fill(0);
             let dy = y.min(size.cy - 1 - y);
             // 仅在角落做覆盖率运算，整帧和局部更新共用同一条不透明像素复制路径。
             let inset = if (dy as f32) < radius {
@@ -135,10 +160,9 @@ impl Layer {
                 };
             }
             // 用完整面板坐标计算光斑，局部更新时亮度和位置保持一致。
-            let depth = (size.cy / 12).max(3);
-            if y < depth {
+            if y < glow_depth {
                 let span = (clip.right - clip.left) as f32;
-                let vertical = 22. * (1. - y as f32 / depth as f32).powi(2);
+                let vertical = 22. * (1. - y as f32 / glow_depth as f32).powi(2);
                 for x in left..right {
                     let u = ((x - clip.left) as f32 + 0.5) / span;
                     let strength = glow(u, vertical);
@@ -149,8 +173,15 @@ impl Layer {
             }
         }
 
-        if let Some(offset) = offset {
-            slide_pixels(dest, self.stride, width, frame.height as usize, offset);
+        if let Some(Transition::Edge(slide)) = transition {
+            slide_pixels(
+                dest,
+                self.stride,
+                width,
+                frame.height as usize,
+                slide.offset,
+            );
+            blend_tab(dest, self.stride, size, &slide);
         }
         self.submit(hwnd, size, dirty.map(|_| area))
     }
@@ -162,7 +193,7 @@ impl Layer {
         dest.fill(0);
         for y in tab.top..tab.bottom {
             let row = &mut dest[y as usize * self.stride..][..size.cx as usize];
-            row[tab.left as usize..tab.right as usize].fill(0xe0467196);
+            row[tab.left as usize..tab.right as usize].fill(TAB_COLOR);
         }
         self.submit(hwnd, size, None)
     }
@@ -191,6 +222,40 @@ impl Layer {
         };
         // SAFETY: 所有指针在同步提交结束前保持有效，窗口位置由任务栏布局控制。
         unsafe { UpdateLayeredWindowIndirect(hwnd, &info).ok() }
+    }
+}
+
+// 仅混合滑动后仍可见的像素和细条，使用预乘颜色，避免半透明背景出现黑边。
+fn blend_tab(pixels: &mut [u32], stride: usize, size: SIZE, slide: &EdgeTransition) {
+    let t = (slide.visible / 0.8).clamp(0., 1.);
+    let amount = (255. * t * t * (3. - 2. * t)).round() as u32;
+    if amount == 255 {
+        return;
+    }
+    let tab = slide.tab;
+    let left = slide.offset.x.max(0).min(tab.left);
+    let right = (size.cx + slide.offset.x.min(0)).max(tab.right);
+    let top = slide.offset.y.max(0).min(tab.top);
+    let bottom = (size.cy + slide.offset.y.min(0)).max(tab.bottom);
+    for y in top..bottom {
+        let row = &mut pixels[y as usize * stride..];
+        for x in left..right {
+            let dst = &mut row[x as usize];
+            let target = if (tab.top..tab.bottom).contains(&y) && (tab.left..tab.right).contains(&x)
+            {
+                TAB_COLOR
+            } else {
+                0
+            };
+            let channel = |shift: u32| {
+                ((((*dst >> shift) & 255) * amount
+                    + ((target >> shift) & 255) * (255 - amount)
+                    + 127)
+                    / 255)
+                    << shift
+            };
+            *dst = channel(0) | channel(8) | channel(16) | channel(24);
+        }
     }
 }
 
@@ -283,6 +348,75 @@ fn shade(color: u32, x: i32, dy: i32, clip: Clip, radius: f32) -> u32 {
 #[path = "../../tests/unit/taskbar.layer.rs"]
 mod tests;
 
+// 不激活、不接收鼠标，始终位于面板下方。
+fn overlay_window(width: i32, height: i32) -> Result<HWND> {
+    unsafe {
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+            windows::core::w!("STATIC"),
+            None,
+            WS_POPUP,
+            0,
+            0,
+            width,
+            height,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+}
+
+pub(super) struct Guide {
+    hwnd: HWND,
+    rect: RECT,
+}
+
+impl Drop for Guide {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+impl Guide {
+    pub(super) fn sync(slot: &mut Option<Self>, panel: HWND, rect: Option<RECT>) {
+        if slot.as_ref().map(|g| g.rect) == rect {
+            return;
+        }
+        // 仅在进入或离开吸附区、切换屏幕时更新，绘制失败不影响拖动。
+        *slot = rect.and_then(|bounds| Self::show(panel, bounds).ok());
+    }
+
+    fn show(panel: HWND, rect: RECT) -> Result<Self> {
+        let cx = rect.right - rect.left;
+        let cy = rect.bottom - rect.top;
+        let layer = Layer::new(cx, cy)?;
+        let guide = Self {
+            hwnd: overlay_window(cx, cy)?,
+            rect,
+        };
+        // SAFETY: 位图只覆盖一条线，使用预乘青绿色，不分配全屏画布。
+        unsafe {
+            std::slice::from_raw_parts_mut(layer.bits, layer.stride * layer.height)
+                .fill(0xd02ba695);
+            layer.submit(guide.hwnd, SIZE { cx, cy }, None)?;
+            SetWindowPos(
+                guide.hwnd,
+                Some(panel),
+                rect.left,
+                rect.top,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )?;
+        }
+        Ok(guide)
+    }
+}
+
 // 独立的穿透窗口扩展到面板之外，保留原来的命中区域和局部更新路径。
 pub(super) struct Shadow {
     hwnd: HWND,
@@ -341,24 +475,7 @@ impl Shadow {
                     }
                 }
                 if slot.is_none() {
-                    let hwnd = CreateWindowExW(
-                        WS_EX_LAYERED
-                            | WS_EX_TRANSPARENT
-                            | WS_EX_TOOLWINDOW
-                            | WS_EX_NOACTIVATE
-                            | WS_EX_TOPMOST,
-                        windows::core::w!("STATIC"),
-                        None,
-                        WS_POPUP,
-                        0,
-                        0,
-                        width,
-                        height,
-                        None,
-                        None,
-                        None,
-                        None,
-                    )?;
+                    let hwnd = overlay_window(width, height)?;
                     *slot = Some(Self {
                         hwnd,
                         shape,

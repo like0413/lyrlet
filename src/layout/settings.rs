@@ -19,11 +19,44 @@ const BACKGROUNDS: [(BackgroundStyle, &str, &str); 2] = [
 
 const KEY: &str = concat!(r"Software\", env!("LYRLET_ID"));
 impl Layout {
+    pub const OFFSET_RANGE: std::ops::RangeInclusive<i32> = -32767..=32767;
+
+    fn taskbar_geometry(&self) -> Option<(i32, i32)> {
+        use windows::{
+            Win32::UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::FindWindowW},
+            core::w,
+        };
+        let bar = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok()?;
+        let (bounds, _, tray) = super::Monitor::taskbar_bounds(bar).ok()?;
+        let scale = unsafe { GetDpiForWindow(bar) } as f32 / 96.;
+        let width = self.width.pixels(scale);
+        let center = super::Monitor::screen_center_twice(bar, bounds.right);
+        (tray > width).then_some((tray - width, center - width))
+    }
+
+    pub const TAB_WIDTH_RANGE: std::ops::RangeInclusive<u32> = 1..=12;
     pub fn load() -> Self {
-        CURRENT_USER
-            .open(KEY)
-            .map(|key| Self::read(&key))
-            .unwrap_or_default()
+        let Ok(key) = CURRENT_USER.open(KEY) else {
+            return Self::default();
+        };
+        let mut layout = Self::read(&key);
+        // 旧版拖动保留原基准，可能在另一端留下很大的偏移。只转换一次，
+        // 新版手动输入的数值即使跨过中点也保持不变。
+        if layout.position != Auto
+            && layout.taskbar_offset != 0
+            && key.get_u32("anchorOffsetPx").is_err()
+            && let Some((span, midpoint_twice)) = layout.taskbar_geometry()
+        {
+            let x = layout.taskbar_offset + if layout.position == Right { span } else { 0 };
+            layout.anchor_at(x, span, 2 * x - midpoint_twice);
+            if let Err(error) = CURRENT_USER
+                .create(KEY)
+                .and_then(|key| layout.write_position(&key))
+            {
+                eprintln!("无法保存任务栏定位: {error}");
+            }
+        }
+        layout
     }
 
     fn read(key: &Key) -> Self {
@@ -46,23 +79,30 @@ impl Layout {
         {
             layout.floating = x.parse().ok().zip(y.parse().ok());
         }
-        if let Ok(value) = key.get_string("position") {
-            layout.position = if value == "custom" {
-                key.get_u32("panelOffset")
-                    .ok()
-                    .filter(|&v| v <= FULL_RANGE)
-                    .map_or(Auto, Custom)
-            } else {
-                POSITIONS
-                    .iter()
-                    .find(|p| p.1 == value)
-                    .map_or(Auto, |p| p.0)
-            };
-        }
         if let Ok(width) = key.get_u32("panelWidth")
             && PanelWidth::RANGE.contains(&width)
         {
             layout.width = PanelWidth(width);
+        }
+        if let Ok(value) = key.get_string("position") {
+            if value == "custom" {
+                if let Ok(ratio) = key.get_u32("panelOffset")
+                    && ratio <= FULL_RANGE
+                    && let Some((span, midpoint_twice)) = layout.taskbar_geometry()
+                {
+                    let x = (span as f64 * ratio as f64 / FULL_RANGE as f64).round() as i32;
+                    layout.anchor_at(x, span, 2 * x - midpoint_twice);
+                }
+            } else if let Some(&(position, _)) = POSITIONS.iter().find(|p| p.1 == value) {
+                layout.position = position;
+                layout.taskbar_offset = key
+                    .get_u32("anchorOffsetPx")
+                    .or_else(|_| key.get_u32("taskbarOffsetPx"))
+                    .map(|v| v as i32)
+                    .ok()
+                    .filter(|v| Self::OFFSET_RANGE.contains(v))
+                    .unwrap_or_default();
+            }
         }
         let flag = |name: &str, default: bool| match key.get_u32(name) {
             Ok(0) => false,
@@ -80,6 +120,14 @@ impl Layout {
         }
         layout.rotate_cover = flag("rotateCover", layout.rotate_cover);
         layout.edge_auto_hide = flag("edgeAutoHide", layout.edge_auto_hide);
+        if let Ok(width) = key.get_u32("edgeTabWidth")
+            && Self::TAB_WIDTH_RANGE.contains(&width)
+        {
+            layout.tab_width = width;
+        }
+        layout.pause_shrink = flag("pauseShrink", layout.pause_shrink);
+        layout.click_through = flag("clickThrough", layout.click_through);
+        layout.hide_fullscreen = flag("hideFullscreen", layout.hide_fullscreen);
         layout.lyrics_style.alignment = match key.get_u32("lyricsCentered") {
             Ok(0) => LyricsAlignment::Left,
             Ok(1) => LyricsAlignment::Center,
@@ -121,14 +169,14 @@ impl Layout {
         self.write(&CURRENT_USER.create(KEY)?)
     }
 
-    fn write(self, key: &Key) -> windows_registry::Result<()> {
-        let id = if let Custom(offset) = self.position {
-            key.set_u32("panelOffset", offset)?;
-            "custom"
-        } else {
-            POSITIONS.iter().find(|p| p.0 == self.position).unwrap().1
-        };
+    fn write_position(self, key: &Key) -> windows_registry::Result<()> {
+        let id = POSITIONS.iter().find(|p| p.0 == self.position).unwrap().1;
         key.set_string("position", id)?;
+        key.set_u32("anchorOffsetPx", self.taskbar_offset as u32)
+    }
+
+    fn write(self, key: &Key) -> windows_registry::Result<()> {
+        self.write_position(key)?;
         key.set_string(
             "floating",
             self.floating
@@ -148,7 +196,11 @@ impl Layout {
             key.set_u32(name, self.mouse[gesture as usize] as u32)?;
         }
         key.set_u32("rotateCover", u32::from(self.rotate_cover))?;
+        key.set_u32("edgeTabWidth", self.tab_width)?;
         key.set_u32("edgeAutoHide", u32::from(self.edge_auto_hide))?;
+        key.set_u32("pauseShrink", u32::from(self.pause_shrink))?;
+        key.set_u32("clickThrough", u32::from(self.click_through))?;
+        key.set_u32("hideFullscreen", u32::from(self.hide_fullscreen))?;
         key.set_u32("lyricsCentered", self.lyrics_style.alignment as u32)?;
         key.set_u32("lyricsFontSize", self.lyrics_style.size)?;
         key.set_u32("lyricsSingleLine", u32::from(self.lyrics_style.single))?;
@@ -192,6 +244,9 @@ impl Layout {
             "desktop-capsule" => self.desktop_capsule = true,
             "rotate-cover" => self.rotate_cover = !self.rotate_cover,
             "edge-auto-hide" => self.edge_auto_hide = !self.edge_auto_hide,
+            "pause-shrink" => self.pause_shrink = !self.pause_shrink,
+            "click-through" => self.click_through = !self.click_through,
+            "hide-fullscreen" => self.hide_fullscreen = !self.hide_fullscreen,
             "lyrics-single" => self.lyrics_style.single = true,
             "lyrics-double" => self.lyrics_style.single = false,
             "lyrics-left" => self.lyrics_style.alignment = LyricsAlignment::Left,
@@ -209,7 +264,10 @@ impl Layout {
             _ => {
                 if let Some((style, ..)) = BACKGROUNDS.iter().find(|b| b.2 == id) {
                     self.background = *style;
-                } else if let Some(p) = POSITIONS.iter().find(|p| p.1 == id) {
+                } else if let Some(p) = POSITIONS.iter().find(|p| p.1 == id)
+                    && self.position != p.0
+                {
+                    self.taskbar_offset = 0;
                     self.position = p.0;
                 }
             }

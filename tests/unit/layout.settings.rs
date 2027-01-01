@@ -13,6 +13,7 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
     let layout = Layout {
         color_mode: ColorMode::Light,
         position: Right,
+        taskbar_offset: -20,
         desktop_zoom: 165,
         floating: Some((-1250, 150)),
         width: PanelWidth(325),
@@ -24,7 +25,6 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
         desktop_capsule: false,
         mouse: [
             MouseAction::Settings,
-            MouseAction::Toggle,
             MouseAction::None,
             MouseAction::Mute,
             MouseAction::Previous,
@@ -32,6 +32,10 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
         ],
         rotate_cover: false,
         edge_auto_hide: false,
+        tab_width: 9,
+        pause_shrink: true,
+        click_through: true,
+        hide_fullscreen: true,
         lyrics_hidden: true,
         lyrics_style: LyricsStyle {
             alignment: LyricsAlignment::Left,
@@ -56,15 +60,29 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
         Layout::read(&key).lyrics_style.alignment,
         LyricsAlignment::Center
     );
+    key.set_u32("mouseDouble", MouseAction::Toggle as u32)?;
     layout.write(&key)?;
     assert_eq!(Layout::read(&key), layout);
     let custom = Layout {
-        position: Custom(35791),
+        position: Left,
+        taskbar_offset: 42,
         floating: None,
         ..layout
     };
+    let manual = Layout {
+        position: Right,
+        taskbar_offset: -1662,
+        ..custom
+    };
+    manual.write(&key)?;
+    assert_eq!(Layout::read(&key), manual);
     custom.write(&key)?;
     assert_eq!(Layout::read(&key), custom);
+    key.set_string("position", "custom")?;
+    key.set_u32("panelOffset", 75000)?;
+    let migrated = Layout::read(&key);
+    assert_eq!(migrated.position, Right);
+    assert!(migrated.taskbar_offset <= 0);
     key.set_u32("panelOffset", FULL_RANGE + 1)?;
     assert_eq!(Layout::read(&key).position, Auto);
     key.set_string("progressStyle", "invalid")?;
@@ -79,6 +97,10 @@ fn preferences_round_trip_and_invalid_values_fall_back() -> windows_registry::Re
     }
     key.set_u32("rotateCover", 2)?;
     key.set_u32("edgeAutoHide", 2)?;
+    key.set_u32("edgeTabWidth", 0)?;
+    key.set_u32("pauseShrink", 2)?;
+    key.set_u32("clickThrough", 2)?;
+    key.set_u32("hideFullscreen", 2)?;
     key.set_u32("lyricsHidden", 0)?;
     key.set_u32("lyricsCentered", 2)?;
     key.set_string("colorMode", "invalid")?;
@@ -149,14 +171,16 @@ fn color_mode_follows_system_unless_overridden() {
 
 #[test]
 fn changing_taskbar_position_preserves_desktop_coordinates() {
-    for (position, id) in POSITIONS.into_iter().chain([(Custom(40000), "custom")]) {
+    for (position, id) in POSITIONS {
         let mut layout = Layout {
-            position: Custom(40000),
+            position: if position == Left { Right } else { Left },
+            taskbar_offset: -30,
             floating: Some((80, 100)),
             ..Layout::default()
         };
         layout.select(id);
         assert_eq!(layout.floating, Some((80, 100)));
         assert_eq!(layout.position, position);
+        assert_eq!(layout.taskbar_offset, 0);
     }
 }

@@ -39,7 +39,7 @@ fn dragging_tracks_the_exposed_edge_at_fractional_dpi() {
     let width = PanelWidth(240);
     for (position, grip, sign) in [(Left, Grip::ResizeRight, 1), (Right, Grip::ResizeLeft, -1)] {
         let origin = Placement {
-            x: position.x(1920, 1600, 300),
+            x: position.base(1600, 300),
             width: 300,
             left: 0,
             right: 300,
@@ -49,6 +49,7 @@ fn dragging_tracks_the_exposed_edge_at_fractional_dpi() {
             width,
             grip,
             position,
+            offset: 0,
             origin,
         };
         let at = |delta| drag.target(500 + delta * sign, 1.25, 1600).1;
@@ -77,7 +78,8 @@ fn moving_snaps_and_resizing_keeps_the_opposite_edge_fixed() {
         start: 600,
         width: PanelWidth(240),
         grip: Grip::Move,
-        position: Custom(FULL_RANGE / 2),
+        position: Left,
+        offset: 500,
         origin: Placement {
             x: 500,
             width: 300,
@@ -86,24 +88,23 @@ fn moving_snaps_and_resizing_keeps_the_opposite_edge_fixed() {
         },
     };
     let at = |x| drag.target(x, 1.25, 1300).0;
-    assert_eq!(at(112), Left);
-    assert_eq!(at(1088), Right);
-    assert_eq!(at(602), drag.position);
-    assert_eq!(at(350), Custom(FULL_RANGE / 4));
-    assert_eq!(at(350).x(2400, 2300, 300), 500);
+    assert_eq!(at(112), 0);
+    assert_eq!(at(1088), 1000);
+    assert_eq!(at(602), drag.offset);
+    assert_eq!(at(350), 250);
     for (grip, x, expected) in [(Grip::ResizeLeft, 550, 450), (Grip::ResizeRight, 650, 500)] {
-        let (position, width) = Drag { grip, ..drag }.target(x, 1.25, 1300);
+        let (offset, width) = Drag { grip, ..drag }.target(x, 1.25, 1300);
         assert_eq!(width, PanelWidth(280));
-        assert_eq!(position.x(1920, 1300, width.pixels(1.25)), expected);
+        assert_eq!(offset, expected);
     }
 }
 
 #[test]
 fn positions_use_client_and_tray_bounds() {
-    assert_eq!(Left.x(1920, 1600, 300), 0);
-    assert_eq!(Right.x(1920, 1600, 300), 1300);
-    assert_eq!(Right.x(1920, 1920, 300), 1620);
-    assert_eq!(Right.x(320, 210, 300), 0);
+    assert_eq!(Left.base(1600, 300), 0);
+    assert_eq!(Right.base(1600, 300), 1300);
+    assert_eq!(Right.base(1920, 300), 1620);
+    assert_eq!(Right.base(210, 300), 0);
 }
 
 #[test]
@@ -179,5 +180,49 @@ fn cover_click_includes_padding_but_stops_before_text() {
             assert!(!hit(x, -1) && !hit(x, bottom));
         }
         assert!(!hit(-1, 10) && !hit(right, 10));
+    }
+}
+
+#[test]
+fn signed_offsets_follow_the_anchor_when_tray_changes() {
+    for position in [Left, Right] {
+        for offset in [-20, 20] {
+            for tray in [1600, 1480] {
+                let x = if position == Right {
+                    tray - 300 + offset
+                } else {
+                    offset
+                };
+                assert_eq!(position.base(tray, 300) + offset, x);
+                assert_eq!(position.dragged_offset(x, tray, 300, 1.25), offset);
+            }
+        }
+    }
+}
+
+#[test]
+fn drop_uses_screen_midpoint_independently_of_tray_width() {
+    for initial in [Left, Right, Auto] {
+        for tray in [1600, 1800, 1920] {
+            for (x, width, expected) in [
+                (0, 300, Left),
+                (809, 301, Left),
+                (810, 300, initial),
+                (810, 301, Right),
+                (811, 300, Right),
+                (tray - 300, 300, Right),
+            ] {
+                let mut layout = Layout {
+                    position: initial,
+                    ..Default::default()
+                };
+                layout.anchor_at(x, tray - width, 2 * x + width - 1920);
+                assert_eq!(layout.position, expected);
+                assert_eq!(
+                    expected.resolve().base(tray, width) + layout.taskbar_offset,
+                    x
+                );
+            }
+        }
     }
 }

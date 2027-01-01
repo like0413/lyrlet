@@ -1,7 +1,6 @@
 //! 复用离屏画布，合成歌词、标题、进度和过渡帧。
 use super::{
-    BackgroundStyle, COVER_SIZE, DEFAULT_PROGRESS, FADE, LyricsStyle, Panel, PanelWidth,
-    cover_left, lyrics,
+    BackgroundStyle, COVER_SIZE, DEFAULT_PROGRESS, FADE, LyricsStyle, Panel, PanelWidth, lyrics,
 };
 use cpui::{Context, Offscreen, Rect, Snapshot};
 use std::time::Instant;
@@ -32,6 +31,7 @@ pub struct Surface {
     mute_badge: Vec<BadgePixel>,
     badge_visible: bool,
     ring_end: Option<f32>,
+    ring_center: f32,
     line_subpixels: u32,
     transparent: bool,
     pub(super) output: Snapshot,
@@ -57,6 +57,7 @@ impl Surface {
             mute_badge: Vec::new(),
             badge_visible: false,
             ring_end: None,
+            ring_center: 0.,
             line_subpixels: 0,
             transparent: false,
             line_height: (2. * scale).round().max(1.) as u32,
@@ -238,7 +239,8 @@ impl Surface {
             if incremental {
                 damage = Some(bounds);
             }
-        } else if panel.volume.is_none()
+        } else if !panel.cover_only
+            && panel.volume.is_none()
             && let Some(mask) = &m.mask
         {
             mask.compose(
@@ -340,9 +342,15 @@ impl Surface {
     fn ring_progress(&mut self, panel: &Panel) -> Option<[u32; 4]> {
         let h = self.output.height;
         let radius = ((COVER_SIZE * 0.5 + 2.5) * self.scale).min(h as f32 * 0.5 - self.scale);
-        if self.ring.is_empty() {
-            let cy = h as f32 * 0.5;
-            let cx = (cover_left(panel.height) + COVER_SIZE * 0.5) * self.scale;
+        let cy = h as f32 * 0.5;
+        let cx = if panel.cover_only || panel.height <= 62. {
+            cy
+        } else {
+            (panel.cover_bounds().x + COVER_SIZE * 0.5) * self.scale
+        };
+        if self.ring.is_empty() || self.ring_center != cx {
+            self.ring.clear();
+            self.ring_center = cx;
 
             for y in 0..h {
                 for x in 0..h.min(self.output.width) {

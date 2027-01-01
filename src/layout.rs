@@ -42,7 +42,6 @@ pub(crate) enum Position {
     Auto,
     Left,
     Right,
-    Custom(u32),
 }
 use Position::*;
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -159,7 +158,6 @@ impl MouseAction {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Gesture {
     Click,
-    Double,
     Right,
     Middle,
     Back,
@@ -167,9 +165,8 @@ pub enum Gesture {
 }
 
 impl Gesture {
-    pub const ALL: [(Self, &'static str, &'static str); 6] = [
+    pub const ALL: [(Self, &'static str, &'static str); 5] = [
         (Self::Click, "mouseClick", "单击封面"),
-        (Self::Double, "mouseDouble", "双击封面"),
         (Self::Right, "mouseRight", "右键封面"),
         (Self::Middle, "mouseMiddle", "中键点击"),
         (Self::Back, "mouseBack", "侧键（后退）"),
@@ -183,6 +180,7 @@ pub struct Layout {
     pub desktop_zoom: u32,
     pub floating: Option<(i32, i32)>,
     pub(crate) position: Position,
+    pub(crate) taskbar_offset: i32,
     pub width: PanelWidth,
     pub(crate) taskbar_first: bool,
     pub progress_top: bool,
@@ -193,6 +191,10 @@ pub struct Layout {
     pub mouse: [MouseAction; Gesture::ALL.len()],
     pub rotate_cover: bool,
     pub edge_auto_hide: bool,
+    pub tab_width: u32,
+    pub pause_shrink: bool,
+    pub click_through: bool,
+    pub hide_fullscreen: bool,
     pub lyrics_style: LyricsStyle,
     pub lyrics_hidden: bool,
 }
@@ -202,6 +204,7 @@ impl Default for Layout {
         Self {
             color_mode: ColorMode::System,
             position: Auto,
+            taskbar_offset: 0,
             desktop_zoom: 130,
             floating: None,
             width: PanelWidth::default(),
@@ -213,7 +216,6 @@ impl Default for Layout {
             desktop_capsule: true,
             mouse: [
                 MouseAction::Player,
-                MouseAction::None,
                 MouseAction::Settings,
                 MouseAction::Mute,
                 MouseAction::Previous,
@@ -221,25 +223,52 @@ impl Default for Layout {
             ],
             rotate_cover: true,
             edge_auto_hide: true,
+            tab_width: 2,
+            pause_shrink: false,
+            click_through: false,
+            hide_fullscreen: false,
             lyrics_style: LyricsStyle::default(),
             lyrics_hidden: false,
         }
     }
 }
 
+impl Layout {
+    // 用两倍坐标比较中心，保留奇数宽度产生的半像素差。托盘只影响居右偏移。
+    fn anchor_at(&mut self, x: i32, span: i32, center_delta: i32) {
+        self.position = match center_delta.cmp(&0) {
+            std::cmp::Ordering::Less => Left,
+            std::cmp::Ordering::Greater => Right,
+            std::cmp::Ordering::Equal => self.position,
+        };
+        self.taskbar_offset = if self.position.resolve() == Right {
+            x - span
+        } else {
+            x
+        };
+    }
+}
+
 impl Position {
-    fn custom(x: i32, span: i32) -> Self {
-        Custom((x.clamp(0, span) as f64 * FULL_RANGE as f64 / span.max(1) as f64).round() as u32)
+    fn base(self, tray: i32, width: i32) -> i32 {
+        if self == Right {
+            (tray - width).max(0)
+        } else {
+            0
+        }
     }
 
-    fn x(self, bar: i32, tray: i32, width: i32) -> i32 {
-        match self {
-            Right => (tray - width).clamp(0, bar - width),
-            Custom(offset) => ((tray.min(bar) - width).max(0) as f64 * offset as f64
-                / FULL_RANGE as f64)
-                .round() as i32,
-            _ => 0,
-        }
+    fn dragged_offset(self, x: i32, tray: i32, width: i32, scale: f32) -> i32 {
+        let span = (tray - width).max(0);
+        let snap = (SNAP * scale).round() as i32;
+        let x = if x.abs() <= snap {
+            0
+        } else if (x - span).abs() <= snap {
+            span
+        } else {
+            x
+        };
+        x - self.base(tray, width)
     }
 
     // 在面板内部寻找连续空白区间，窗口原点和控件命中坐标保持不变。
@@ -251,7 +280,7 @@ impl Position {
             let end = (left - x).min(width);
             if end > cursor {
                 match self {
-                    Left | Auto | Custom(_) => return (cursor, end),
+                    Left | Auto => return (cursor, end),
                     Right => best = (cursor, end),
                 }
             }
@@ -299,6 +328,7 @@ unsafe extern "system" fn on_event(
 #[derive(Default)]
 struct Bounds {
     position: Position,
+    offset: i32,
     bar: i32,
     tray: i32,
     height: i32,
@@ -319,6 +349,7 @@ pub struct Clip {
     pub right: i32,
     pub square_left: bool,
     pub capsule: bool,
+    pub highlight: bool,
 }
 
 impl Placement {
@@ -326,6 +357,7 @@ impl Placement {
         Clip {
             left: self.left,
             right: self.right,
+            highlight: false,
             capsule: false,
             square_left: self.x + self.left == 0,
         }
@@ -346,6 +378,7 @@ pub struct Drag {
     start: i32,
     origin: Placement,
     position: Position,
+    offset: i32,
     width: PanelWidth,
 }
 
@@ -429,44 +462,32 @@ impl Drag {
         self.grip == Grip::Move
     }
 
-    fn target(self, screen_x: i32, scale: f32, tray: i32) -> (Position, PanelWidth) {
+    fn target(self, screen_x: i32, scale: f32, tray: i32) -> (i32, PanelWidth) {
         let p = self.origin;
         let dx = screen_x - self.start;
         if self.moving() {
             if dx.abs() < (3. * scale).round() as i32 {
-                return (self.position, self.width);
+                return (self.offset, self.width);
             }
-            let x = p.x + dx;
-            let span = (tray - p.width).max(0);
-            let snap = (SNAP * scale).round() as i32;
-            let position = if x <= snap {
-                Left
-            } else if x >= span - snap {
-                Right
-            } else {
-                Position::custom(x, span)
-            };
-            return (position, self.width);
+            return (
+                self.position.dragged_offset(p.x + dx, tray, p.width, scale),
+                self.width,
+            );
         }
         let left = self.grip == Grip::ResizeLeft;
         let (delta, hidden, limit) = if left {
             (-dx, p.left, p.x + p.width)
         } else {
-            (dx, p.width - p.right, tray - p.x)
+            (dx, p.width - p.right, (tray - p.x).max(p.width))
         };
         // 向内拖动时从可见边缘开始，固定另一侧。
         let delta = if delta < 0 { delta - hidden } else { delta };
         let width =
             PanelWidth::clamped((self.width.logical() + delta as f32 / scale).round() as u32)
                 .fit(limit, scale);
-        let position = if matches!(self.position, Custom(_)) {
-            let pixels = width.pixels(scale);
-            let x = if left { p.x + p.width - pixels } else { p.x };
-            Position::custom(x, (tray - pixels).max(0))
-        } else {
-            self.position
-        };
-        (position, width)
+        let pixels = width.pixels(scale);
+        let x = if left { p.x + p.width - pixels } else { p.x };
+        (x - self.position.base(tray, pixels), width)
     }
 }
 
@@ -552,15 +573,33 @@ impl Monitor {
         });
     }
 
-    fn taskbar_bounds(&self) -> windows::core::Result<(RECT, POINT, i32)> {
+    // 在任务栏客户区坐标系中计算屏幕中线，兼容任务栏没有占满屏幕的情况。
+    fn screen_center_twice(hwnd: HWND, fallback_width: i32) -> i32 {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let mut origin = POINT::default();
+        unsafe {
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if GetMonitorInfoW(monitor, &mut info).as_bool()
+                && ClientToScreen(hwnd, &mut origin).as_bool()
+            {
+                return info.rcMonitor.left + info.rcMonitor.right - 2 * origin.x;
+            }
+        }
+        fallback_width
+    }
+
+    fn taskbar_bounds(hwnd: HWND) -> windows::core::Result<(RECT, POINT, i32)> {
         let mut bar = RECT::default();
         let mut origin = POINT::default();
         let mut r = RECT::default();
         unsafe {
-            GetClientRect(self.bar, &mut bar)?;
-            ClientToScreen(self.bar, &mut origin).ok()?;
+            GetClientRect(hwnd, &mut bar)?;
+            ClientToScreen(hwnd, &mut origin).ok()?;
             let tray = if let Ok(notify) =
-                FindWindowExW(Some(self.bar), None, w!("TrayNotifyWnd"), None)
+                FindWindowExW(Some(hwnd), None, w!("TrayNotifyWnd"), None)
                 && GetWindowRect(notify, &mut r).is_ok()
                 && r.right > r.left
             {
@@ -581,20 +620,15 @@ impl Monitor {
     ) -> windows::core::Result<()> {
         let mut drag = drag;
         drag.origin.width = drag.width.pixels(scale);
-        let (bar, _, tray) = self.taskbar_bounds()?;
+        let (bar, _, tray) = Self::taskbar_bounds(self.bar)?;
         self.bounds.bar = bar.right;
         self.bounds.tray = tray;
         // 释放后由 update 异步取得最新按钮，不用悬浮前的遮挡位置否决落点。
         self.bounds.occupied.clear();
-        let span = (self.bounds.tray - drag.origin.width).max(0);
-        let snap = (SNAP * scale).round() as i32;
-        self.bounds.position = if x <= snap {
-            Left
-        } else if x >= span - snap {
-            Right
-        } else {
-            Position::custom(x, span)
-        };
+        self.bounds.offset = self
+            .bounds
+            .position
+            .dragged_offset(x, tray, drag.origin.width, scale);
         self.place(hwnd, drag.origin.width, false).map(|_| ())
     }
 
@@ -606,6 +640,7 @@ impl Monitor {
         let mut clip = self.applied.map(Placement::clip).unwrap_or_default();
         if self.floating {
             clip.square_left = false;
+            clip.highlight = true;
         }
         clip
     }
@@ -660,7 +695,7 @@ impl Monitor {
             }
             self.buttons = Some(buttons::Buttons::new(self.bar));
         }
-        let (bar, origin, tray) = self.taskbar_bounds()?;
+        let (bar, origin, tray) = Self::taskbar_bounds(self.bar)?;
         let mut panel = RECT::default();
         unsafe {
             GetClientRect(hwnd, &mut panel)?;
@@ -679,6 +714,7 @@ impl Monitor {
         };
         self.bounds = Bounds {
             position,
+            offset: layout.taskbar_offset,
             bar: bar.right,
             tray,
             height: panel.bottom,
@@ -693,6 +729,7 @@ impl Monitor {
             start: corner.start.x,
             origin: self.applied?,
             position: self.bounds.position,
+            offset: self.bounds.offset,
             width,
         })
     }
@@ -712,9 +749,9 @@ impl Monitor {
         }
         let position = self.bounds.position;
         let edge = (EDGE * scale).round() as i32;
-        let grip = if (self.floating || position != Left) && x - p.left < edge {
+        let grip = if (self.floating || p.x > 0) && x - p.left < edge {
             Grip::ResizeLeft
-        } else if (self.floating || position != Right) && p.right - x <= edge {
+        } else if (self.floating || p.x + p.width < self.bounds.tray) && p.right - x <= edge {
             Grip::ResizeRight
         } else if cover_hit(local, height, scale) {
             Grip::Move
@@ -726,20 +763,42 @@ impl Monitor {
             start: screen_x,
             origin: p,
             position,
+            offset: self.bounds.offset,
             width,
         })
     }
 
     pub fn drag_to(&mut self, drag: Drag, screen_x: i32, scale: f32) -> PanelWidth {
-        let (position, width) = drag.target(screen_x, scale, self.bounds.tray);
-        self.bounds.position = position;
+        let (offset, width) = drag.target(screen_x, scale, self.bounds.tray);
+        self.bounds.offset = offset;
         width
     }
 
-    pub fn finish_drag(&self, drag: Drag, mut layout: Layout, width: PanelWidth) -> Layout {
+    pub fn taskbar_offset(&self) -> Option<i32> {
+        (!self.floating).then_some(self.bounds.offset)
+    }
+
+    pub fn set_dock_position(&mut self, layout: Layout) {
+        self.bounds.position = layout.position.resolve();
+        self.bounds.offset = layout.taskbar_offset;
+    }
+
+    pub fn finish_drag(&mut self, drag: Drag, mut layout: Layout, width: PanelWidth) -> Layout {
         layout.width = width;
-        if !self.floating && self.bounds.position != drag.position {
-            layout.position = self.bounds.position;
+        if let Some(offset) = self.taskbar_offset() {
+            layout.taskbar_offset = offset;
+            if drag.moving()
+                && let Some(p) = self.applied
+            {
+                let center = Self::screen_center_twice(self.bar, self.bounds.bar);
+                layout.anchor_at(
+                    p.x,
+                    (self.bounds.tray - p.width).max(0),
+                    2 * p.x + p.width - center,
+                );
+                self.bounds.position = layout.position.resolve();
+                self.bounds.offset = layout.taskbar_offset;
+            }
         }
         layout
     }
@@ -747,7 +806,10 @@ impl Monitor {
     // 拖动期间复用最近一次任务栏查询，不为每个鼠标事件重新枚举图标。
     pub fn place(&mut self, hwnd: HWND, width: i32, moving: bool) -> windows::core::Result<bool> {
         let bounds = &mut self.bounds;
-        let x = bounds.position.x(bounds.bar, bounds.tray, width);
+        // 允许向两端越界，但保留可拖动的封面区域。屏幕变化时不改写用户偏移。
+        let visible = bounds.height.clamp(1, width);
+        let x = (bounds.position.base(bounds.tray, width) + bounds.offset)
+            .clamp(-visible / 2, (bounds.bar - visible).max(0));
         let (left, right) = if moving {
             (0, width)
         } else {
