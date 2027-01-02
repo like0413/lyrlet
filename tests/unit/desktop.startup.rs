@@ -29,10 +29,12 @@ fn startup_round_trip() -> windows_registry::Result<()> {
     toggle_entry(&key, &cmd)?;
     assert!(key.get_value(NAME).is_err());
     assert_eq!(preference(&key), None);
-    assert!(preference(&key).unwrap_or(true));
+    assert_eq!(startup_enabled(preference(&key)), NAME == "Lyrlet");
     set_preference(&key, false)?;
     assert_eq!(preference(&key), Some(false));
+    assert!(!startup_enabled(preference(&key)));
     set_preference(&key, true)?;
     assert_eq!(preference(&key), Some(true));
+    assert!(startup_enabled(preference(&key)));
     Ok(())
 }

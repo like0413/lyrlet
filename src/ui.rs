@@ -672,14 +672,26 @@ impl App for Panel {
                             let response = ui.canvas(BUTTON, BUTTON).paint(|p| {
                                 let r = p.response();
 
-                                if enabled && r.hovered() {
-                                    let radius = if self.capsule { 15. } else { 5. };
-                                    let half = 15.;
-                                    p.rounded(
-                                        Rect::new(16. - half, 16. - half, 2. * half, 2. * half),
-                                        radius,
-                                        ink.alpha(0.12),
+                                if self.capsule {
+                                    let primary = action == Action::Toggle;
+                                    let strength = if !enabled {
+                                        0.32
+                                    } else if r.hovered() {
+                                        1.2
+                                    } else if primary {
+                                        1.
+                                    } else {
+                                        0.72
+                                    };
+                                    controls::relief(
+                                        p,
+                                        (16., 16.),
+                                        if primary { 14.5 } else { 13. },
+                                        strength,
+                                        enabled && r.pressed(),
                                     );
+                                } else if enabled && r.hovered() {
+                                    p.rounded(Rect::new(1., 1., 30., 30.), 5., ink.alpha(0.12));
                                 }
                                 let color = ink.alpha(if !enabled {
                                     0.35

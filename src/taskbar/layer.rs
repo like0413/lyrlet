@@ -205,12 +205,29 @@ impl Layer {
                     color | 0xff000000
                 };
             }
-            for x in (area.left..left).chain(right..area.right) {
-                row[x as usize] = if transparent {
-                    shade_alpha(src[x as usize], x, dy, clip, radius)
-                } else {
-                    shade(src[x as usize], x, dy, clip, radius)
-                };
+            if clip.capsule && radius > 0. {
+                // 直边每行只计算一次光照，圆弧复用抗锯齿的距离，折叠成圆形时也连续。
+                let light = (size.cy as f32 * 0.5 - y as f32 - 0.5) / (size.cy as f32 * 0.5);
+                let strength = capsule_light(dy as f32 + 0.5, light, radius);
+                if strength != 0 {
+                    for pixel in &mut row[left as usize..right as usize] {
+                        *pixel = tint(*pixel, strength);
+                    }
+                }
+                for x in (area.left..left).chain(right..area.right) {
+                    let depth = edge_depth(x, dy, clip, radius);
+                    let color = src[x as usize] | if transparent { 0 } else { 0xff000000 };
+                    let pixel = apply_coverage(color, coverage(depth));
+                    row[x as usize] = tint(pixel, capsule_light(depth, light, radius));
+                }
+            } else {
+                for x in (area.left..left).chain(right..area.right) {
+                    row[x as usize] = if transparent {
+                        shade_alpha(src[x as usize], x, dy, clip, radius)
+                    } else {
+                        shade(src[x as usize], x, dy, clip, radius)
+                    };
+                }
             }
             // 用完整面板坐标计算光斑，局部更新时亮度和位置保持一致。
             if y < glow_depth {
@@ -352,7 +369,10 @@ fn slide_pixels(pixels: &mut [u32], stride: usize, width: usize, height: usize, 
 
 // 预乘 alpha 的像素同样需要圆角覆盖率，分别缩放透明度和已预乘的颜色通道。
 fn shade_alpha(color: u32, x: i32, dy: i32, clip: Clip, radius: f32) -> u32 {
-    let coverage = corner_coverage(x, dy, clip, radius);
+    apply_coverage(color, coverage(edge_depth(x, dy, clip, radius)))
+}
+
+fn apply_coverage(color: u32, coverage: u32) -> u32 {
     if coverage == 255 {
         color
     } else if coverage == 0 {
@@ -379,25 +399,54 @@ fn highlight(pixel: u32, strength: u32) -> u32 {
     alpha << 24 | channel(0) | channel(8) | channel(16)
 }
 
-fn corner_coverage(x: i32, dy: i32, clip: Clip, radius: f32) -> u32 {
-    if x < clip.left || x >= clip.right {
+// 窄亮边叠加较宽的漫反射，底缘向内渐暗。光照范围随 DPI 缩放。
+fn capsule_light(depth: f32, light: f32, radius: f32) -> i32 {
+    if depth >= radius * 0.38 {
         return 0;
+    }
+    let t = depth.max(0.) / radius;
+    let rim = (1. - t / 0.075).max(0.);
+    let soft = (1. - t / 0.38).powi(2);
+    (rim * (18. + 42. * light) + soft * 31. * light).round() as i32
+}
+
+fn tint(pixel: u32, strength: i32) -> u32 {
+    if strength == 0 {
+        return pixel;
+    }
+    if strength > 0 {
+        return highlight(pixel, strength as u32);
+    }
+    let channel = |shift: u32| {
+        let c = (pixel >> shift) & 255;
+        ((c * (255 + strength) as u32 + 127) / 255) << shift
+    };
+    (pixel & 0xff000000) | channel(0) | channel(8) | channel(16)
+}
+
+fn coverage(depth: f32) -> u32 {
+    ((depth + 0.5).clamp(0., 1.) * 255.).round() as u32
+}
+
+fn edge_depth(x: i32, dy: i32, clip: Clip, radius: f32) -> f32 {
+    if x < clip.left || x >= clip.right {
+        return -1.;
     }
     let mut dx = clip.right - 1 - x;
     if !clip.square_left {
         dx = dx.min(x - clip.left);
     }
     if dx as f32 >= radius || dy as f32 >= radius {
-        return 255;
+        return dx.min(dy) as f32 + 0.5;
     }
     let a = radius - dx as f32 - 0.5;
     let b = radius - dy as f32 - 0.5;
-    ((radius + 0.5 - (a * a + b * b).sqrt()).clamp(0., 1.) * 255.).round() as u32
+    radius - (a * a + b * b).sqrt()
 }
 
 // 像素中心到圆弧的有符号距离给出一像素宽的覆盖率过渡，输出预乘 BGRA。
 fn shade(color: u32, x: i32, dy: i32, clip: Clip, radius: f32) -> u32 {
-    let alpha = corner_coverage(x, dy, clip, radius);
+    let alpha = coverage(edge_depth(x, dy, clip, radius));
     if alpha == 255 {
         return color | 0xff000000;
     }

@@ -1302,3 +1302,35 @@ fn ring_incremental_update_matches_full_redraw_after_seeks() {
         }
     }
 }
+
+#[test]
+fn capsule_lights_controls_but_preserves_cover_colors() {
+    for rotate_cover in [false, true] {
+        let mut panel = Panel {
+            height: 48.,
+            capsule: true,
+            rotate_cover,
+            ..Default::default()
+        };
+        panel.playback.enabled.fill(true);
+        panel.apply(Update::Art(crate::cover::Cover {
+            theme: None,
+            foreground: RgbaImage::from_pixel(68, 68, Rgba([112, 112, 112, 255])),
+            background: RgbaImage::from_pixel(480, 96, Rgba([112, 112, 112, 255])),
+        }));
+        let mut surface = Surface::new(48., 2.).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        surface.render(&mut ctx, &mut panel, false);
+        let frame = surface.snapshot();
+        let sample = |x: u32, y: u32| frame.pixels[(y * frame.width + x) as usize] & 255;
+        assert_eq!(sample(48, 15), sample(48, 48));
+        assert_eq!(sample(48, 48), sample(48, 80));
+        for offset in [46, 110, 174] {
+            let x = frame.width - offset;
+            assert!(sample(x, 27) > sample(x, 68), "offset {offset}");
+        }
+        let original = frame.pixels.clone();
+        surface.render(&mut ctx, &mut panel, true);
+        assert_eq!(surface.snapshot().pixels, original);
+    }
+}

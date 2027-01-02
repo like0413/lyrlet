@@ -82,9 +82,10 @@ impl View {
                 .as_deref()
                 .or_else(|| next.map(|l| l.text.as_str()))
         };
-        let x = (left * scale).round() as usize;
-        let width =
-            (output.width as usize).saturating_sub(x + (RIGHT_PAD * scale).round() as usize);
+        let padding = if surface.capsule { 4. } else { 0. };
+        let x = ((left + padding) * scale).round() as usize;
+        let width = (output.width as usize)
+            .saturating_sub(x + ((RIGHT_PAD + padding) * scale).round() as usize);
         if width == 0 {
             return None;
         }

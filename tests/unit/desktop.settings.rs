@@ -309,6 +309,10 @@ fn settings_window_smoke() -> Result<()> {
         Some(0)
     );
     preview("changelog");
+    click(190., HEIGHT - 22.);
+    assert!(
+        matches!(take_events().as_slice(), [Event::Tray(TrayEvent::Menu(id))] if id=="changelog")
+    );
     wheel(-240);
     click(332., 65.);
     click(280., 144.);

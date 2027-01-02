@@ -208,12 +208,16 @@ impl Desktop {
                     }
                     settings::sync(self);
                 }
-                TrayEvent::Menu(id) if id == "github" => {
+                TrayEvent::Menu(id) if id == "github" || id == "changelog" => {
                     use windows::{
                         Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
                         core::{HSTRING, w},
                     };
-                    let url = HSTRING::from(env!("CARGO_PKG_REPOSITORY"));
+                    let url = HSTRING::from(if id == "changelog" {
+                        concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/master/CHANGELOG.md")
+                    } else {
+                        env!("CARGO_PKG_REPOSITORY")
+                    });
                     // SAFETY: 地址来自编译时项目元数据，调用期间有效。
                     let result =
                         unsafe { ShellExecuteW(None, w!("open"), &url, None, None, SW_SHOWNORMAL) };

@@ -275,3 +275,30 @@ fn both_halos_fade_inward_and_follow_seeks_on_all_edges() {
         }
     }
 }
+
+#[test]
+fn capsule_light_follows_the_curve_and_preserves_alpha() {
+    let clip = Clip {
+        left: 0,
+        right: 200,
+        capsule: true,
+        highlight: true,
+        square_left: false,
+    };
+    for radius in [20., 24., 36.] {
+        let top = capsule_light(0.5, 1., radius);
+        let bottom = capsule_light(0.5, -1., radius);
+        assert!(top > capsule_light(2., 1., radius));
+        assert!(bottom < 0);
+        assert_eq!(capsule_light(radius * 0.5, 0.5, radius), 0);
+        let arc = edge_depth(radius as i32 - 1, 0, clip, radius);
+        assert!(capsule_light(arc, 1., radius).abs_diff(top) <= 1);
+        for strength in [top, bottom] {
+            assert_eq!(tint(0, strength), 0);
+            let p = tint(0x80804020, strength);
+            assert_eq!(p >> 24, 128);
+            assert!((p >> 16) & 255 <= 128);
+            assert_eq!((p & 255) > 32, strength > 0);
+        }
+    }
+}

@@ -41,14 +41,16 @@ pub fn enabled() -> bool {
     }
 }
 
-// 未保存过选择时默认启用自启；用户取消勾选后记住选择，不在下次启动时重新启用。
+fn startup_enabled(saved: Option<bool>) -> bool {
+    saved.unwrap_or(!cfg!(any(debug_assertions, feature = "dev")))
+}
+
 pub fn initialize() {
-    let desired = CURRENT_USER
+    let saved = CURRENT_USER
         .open(APP_KEY)
         .ok()
-        .and_then(|key| preference(&key))
-        .unwrap_or(true);
-    if let Err(error) = apply(desired) {
+        .and_then(|key| preference(&key));
+    if let Err(error) = apply(startup_enabled(saved)) {
         crate::diagnostic("startup", format_args!("无法应用开机自启设置 {error}"));
     }
 }

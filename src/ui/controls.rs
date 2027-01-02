@@ -31,6 +31,37 @@ impl Motion {
     }
 }
 
+// 按键使用与外壳一致的上方光源。按下时撤掉投影，反转亮暗形成凹面。
+pub(super) fn relief(
+    p: &mut Painter<'_>,
+    center: (f32, f32),
+    radius: f32,
+    strength: f32,
+    pressed: bool,
+) {
+    use cpui::{ColorStop, GradientShape};
+    let (x, y) = center;
+    let black = Color::hex(0);
+    let white = Color::hex(0xffffff);
+    if !pressed {
+        p.circle((x, y + 1.), radius - 0.5, 1., black.alpha(0.24 * strength));
+    }
+    let face = Rect::new(x - radius, y - radius, radius * 2., radius * 2.);
+    p.fill_gradient(
+        face,
+        radius,
+        GradientShape::Linear(if pressed { 0. } else { 180. }),
+        &[
+            ColorStop::new(white.alpha(0.32 * strength), 0.),
+            ColorStop::new(white.alpha(0.13 * strength), 0.12),
+            ColorStop::new(white.alpha(0.035 * strength), 0.48),
+            ColorStop::new(black.alpha(0.09 * strength), 0.85),
+            ColorStop::new(black.alpha(0.23 * strength), 1.),
+        ],
+    );
+    p.circle(center, radius - 0.4, 0.8, white.alpha(0.10 * strength));
+}
+
 pub(super) fn icon(p: &mut Painter<'_>, action: Action, morph: f32, color: Color, scale: f32) {
     use std::f32::consts::PI;
     let unit = 16. / 24.;

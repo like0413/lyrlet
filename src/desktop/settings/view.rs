@@ -411,32 +411,12 @@ impl Settings {
 }
 
 fn changelog(ui: &mut Ui<'_>, selected: &mut usize) -> bool {
-    // 与发布脚本共用版本标题，只在首次打开时拆分并清理 Markdown。
-    static RELEASES: std::sync::LazyLock<Vec<(String, String)>> = std::sync::LazyLock::new(|| {
-        include_str!("../../../CHANGELOG.md")
-            .split("\n## [")
-            .skip(1)
-            .filter_map(|entry| {
-                let (header, body) = entry.split_once('\n')?;
-                let version = header.split_once(']')?.0;
-                let body = body.trim();
-                if body.is_empty() {
-                    return None;
-                }
-                let title = if version == "未发布" {
-                    version.to_owned()
-                } else {
-                    format!("v{version}")
-                };
-                Some((title, body.replace("**", "").replace('`', "")))
-            })
-            .collect()
-    });
+    const RELEASES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/changelog.rs"));
     static VERSIONS: std::sync::LazyLock<Vec<(usize, &str)>> = std::sync::LazyLock::new(|| {
         RELEASES
             .iter()
             .enumerate()
-            .map(|(i, (title, _))| (i, title.as_str()))
+            .map(|(i, &(title, _))| (i, title))
             .collect()
     });
     let mut back = false;
@@ -450,10 +430,12 @@ fn changelog(ui: &mut Ui<'_>, selected: &mut usize) -> bool {
             back = ui.button("返回").ghost().aria_label("返回关于").clicked();
             ui.text("更新日志").font_semibold();
             ui.spacer();
-            ui.select(selected, &VERSIONS).w(126).aria_label("版本");
+            if !VERSIONS.is_empty() {
+                ui.select(selected, &VERSIONS).w(126).aria_label("版本");
+            }
         });
     ui.key(("changelog", *selected), |ui| {
-        ui.scroll().fill().px(18).pb(18).children(|ui| {
+        ui.scroll().fill().px(18).pb(4).children(|ui| {
             ui.column()
                 .w_fill()
                 .bg_surface()
@@ -461,12 +443,11 @@ fn changelog(ui: &mut Ui<'_>, selected: &mut usize) -> bool {
                 .p(16)
                 .gap(12)
                 .children(|ui| {
-                    for line in RELEASES[*selected]
-                        .1
-                        .lines()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
+                    let Some(&(_, body)) = RELEASES.get(*selected) else {
+                        ui.text("暂无更新日志").muted();
+                        return;
+                    };
+                    for line in body.lines().map(str::trim).filter(|s| !s.is_empty()) {
                         if let Some(title) = line.strip_prefix("### ") {
                             ui.text(title).font_semibold();
                         } else if let Some(text) = line.strip_prefix("- ") {
@@ -480,6 +461,11 @@ fn changelog(ui: &mut Ui<'_>, selected: &mut usize) -> bool {
                     }
                 });
         });
+    });
+    ui.row().w_fill().justify_center().py(6).children(|ui| {
+        if ui.button("查看全部更新日志").link().clicked() {
+            menu("changelog");
+        }
     });
     back
 }

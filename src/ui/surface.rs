@@ -26,7 +26,7 @@ pub struct Surface {
     pub(super) scale: f32,
     logical_height: f32,
     pub(super) lyrics_style: LyricsStyle,
-    capsule: bool,
+    pub(super) capsule: bool,
     ring: Vec<RingPixel>,
     mute_badge: Vec<BadgePixel>,
     badge_visible: bool,

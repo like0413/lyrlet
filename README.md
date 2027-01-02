@@ -6,8 +6,6 @@
 
 **x64 安装包约 1.88 MiB** · Rust 原生绘制 · 无需 WebView
 
-听歌时看歌词，移入鼠标控制播放，拖动封面就能把面板带到桌面。
-
 [下载最新版](https://github.com/like0413/lyrlet/releases/latest) · [更新日志](CHANGELOG.md) · [性能一览](#性能一览)
 
 </div>
@@ -28,7 +26,7 @@
 | 桌面胶囊 · 工作集 | 12.44–12.73 MiB |
 | 歌词与封面旋转同时开启 · 占整机 CPU | **约 0.013%** |
 
-运行数据来自桌面胶囊专项测试，使用模拟封面和歌词。系统缩放 125%，面板缩放 100%，20 个逻辑处理器。内存覆盖多种动画状态，CPU 采样约 6 秒，日常占用会随设备和播放状态变化。[查看完整实测与复测方法](docs/performance.md)
+采样状态：系统缩放 125%，面板缩放 100%。内存覆盖多种动画状态，CPU 采样约 6 秒，日常占用会随设备和播放状态变化。[查看完整实测与复测方法](docs/performance.md)
 
 ### 轻在哪？
 
@@ -38,17 +36,17 @@
 
 ## 开始使用
 
-在 Windows 11 x64 上，从 [GitHub Releases](https://github.com/like0413/lyrlet/releases/latest) 下载 `lyrlet_<版本>_x64-setup.exe`，安装并启动。当前安装包未签名。
+从 [GitHub Releases](https://github.com/like0413/lyrlet/releases/latest) 下载 `lyrlet_<版本>_x64-setup.exe`，安装并启动。当前安装包未签名。
 
 打开下列任一桌面播放器播放歌曲。Lyrlet 检测到 Windows 媒体会话后会自动显示面板。多个播放器同时播放时，优先跟随系统当前的媒体会话。
 
 | 播放器 | 播放控制与音量 | 进度与歌词 |
 | --- | :---: | --- |
 | QQ 音乐 | ✓ | 支持播放进度和同步歌词 |
-| 汽水音乐 | ✓ | 支持播放进度和同步歌词，拖动进度或缓冲后可能短暂不同步 |
+| 汽水音乐 | ✓ | 支持播放进度和同步歌词 |
 | 网易云音乐 | ✓ | 进度取决于客户端提供的时间轴，暂不支持同步歌词 |
 
-歌词只从当前播放器的本地缓存读取。找不到歌词时显示歌名和歌手。双行模式下，第二行优先显示翻译，没有翻译时显示下一句。
+歌词只从当前播放器的本地缓存读取，无联网。找不到歌词时显示歌名和歌手。
 
 ## 常用操作
 
@@ -81,4 +79,4 @@
 
 Lyrlet 使用 Rust、[CPUI](https://cpui.io/) 和 Win32 原生绘制，无需 WebView。准备 Rust stable MSVC、Visual Studio C++ 构建工具和 Windows SDK 后，运行 `cargo run --locked`。开发版使用独立设置，详见[贡献指南](CONTRIBUTING.md)。
 
-原创代码采用 [MIT 许可证](LICENSE)。Lyrlet 是独立项目，与上述播放器均无官方关联。
+项目采用 [MIT 许可证](LICENSE)。Lyrlet 是独立项目，与上述播放器均无官方关联。
